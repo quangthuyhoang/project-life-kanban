@@ -1,0 +1,387 @@
+# Life Kanban: Architecture
+
+> Status: **Draft v0.4** · 2026-11-30 · Owner: Quang Hoang
+> Companion: [ROADMAP.md](./ROADMAP.md)
+> Mode: **home use only**. Not deployed to production yet.
+
+---
+
+## 1. What we're building
+
+One phone-first board for every part of life and business:
+
+- **Project boards** (Trello-style). Each project, business or personal, has its own columns (Backlog → To do → In progress → Pending approval → Done).
+- **Today view**: one mixed list of cards from all projects. You order it each morning and work through it.
+- **Integrations keep boards current without manual updates:**
+  - **GitHub**: two-way sync between a repo's **Issues** and a project board (e.g. the Kit repo).
+  - **Gmail + Google Calendar, through Claude**: Claude triages your inbox and calendar, then creates or updates cards and asks you questions on them.
+- **Sharing**: invite family, friends, partners and employees (all with Google accounts) to *specific* projects with a role.
+
+**MVP = all of the above, running from a computer at home.** Post-MVP items are listed in the roadmap.
+
+**Not in MVP:** production hosting (Fly.io), `TASKS.md` sync (repo tasks get migrated to Issues separately), native apps, offline editing, push notifications, our backend reading Gmail directly.
+
+---
+
+## 2. Key decisions
+
+| Area | Choice | Why |
+|---|---|---|
+| Frontend | Vue 3 + Vite + TypeScript, Pinia, Vue Router, Tailwind, `vite-plugin-pwa` | Matches project standard. As a PWA it installs to the phone home screen with no app store. |
+| Frontend hosting | **GitHub Pages** at `https://<github-user>.github.io/project-life-kanban/`, deployed by GitHub Actions | The repo is **private**, so Pages needs a paid GitHub plan (Pro or higher). The site itself is public but only a static shell; all data sits behind Google sign-in + RLS. |
+| Backend | **FastAPI** (Python 3.12, `uv`) on a **home computer** in Docker Compose, made public via **Tailscale Funnel** (`https://<machine>.<tailnet>.ts.net`) | Claude's connector and GitHub webhooks call in from the internet, so the API needs a public HTTPS URL. Funnel gives a stable one for free, with no router port-forwarding. The same container moves to Fly.io unchanged when it's time for production. |
+| Accounts + DB | **Supabase** (cloud, Free plan): Auth (Google sign-in), Postgres, Realtime, Row-Level Security | Accounts, sessions and per-project permissions without writing auth. Cloud-hosted so phones and invitees reach it from anywhere. |
+| Reads vs. writes | **Reads:** the PWA queries Supabase directly under RLS. **Writes:** all go through FastAPI **services**. UI (REST), Claude (MCP) and GitHub (webhooks) call the same functions. | Boards stay readable on your phone even if the home server is asleep. One write path means every change follows the same rules and lands in `card_events` (activity feed + sync outbox). |
+| Live updates | Supabase Realtime pushes row changes to open clients | Phone and desktop stay in sync with no polling. |
+| Claude integration | **Remote MCP server** at `/mcp` inside FastAPI, auth via **Supabase OAuth 2.1 server** | Claude uses *its own* Gmail/Calendar connectors and writes to the board through our tools. No Google app verification and no AI bill in our app. |
+| GitHub integration | **GitHub App**, Issues only (signed webhooks + short-lived installation tokens) | Scoped per repo. No long-lived personal tokens. |
+| Invites | **Shareable invite links** + Google sign-in | Every invitee has Google, so no email provider is needed. |
+| DB migrations | Supabase CLI SQL migrations (`supabase/migrations`) | RLS policies, triggers and functions are SQL anyway. |
+| API types | `openapi-typescript` generates TS types from FastAPI's OpenAPI. `supabase gen types` generates DB types for direct reads. | Python and TypeScript can't drift apart. |
+
+---
+
+## 3. System diagram
+
+```mermaid
+flowchart LR
+  subgraph client["Phone / desktop"]
+    PWA["Vue PWA (github.io)"]
+  end
+
+  subgraph supa["Supabase cloud"]
+    AUTH["Auth + OAuth 2.1 server"]
+    DB[("Postgres + RLS")]
+    RT["Realtime"]
+  end
+
+  subgraph home["Home computer via Tailscale Funnel"]
+    API["FastAPI REST /api"]
+    MCP["MCP server /mcp"]
+    WH["/webhooks/github"]
+    WK["Sync worker: outbox + reconcile"]
+  end
+
+  GH["GitHub repo: Issues"]
+  CL["Claude: chat, mobile, Duet, scheduled task"]
+  G["Gmail + Calendar"]
+
+  PWA -->|sign in| AUTH
+  PWA -->|reads via RLS| DB
+  PWA -->|writes + JWT| API
+  RT -->|live changes| PWA
+  API --> DB
+  MCP --> DB
+  WH --> DB
+  WK --> DB
+  DB --> RT
+  WK -->|labels, close, reopen| GH
+  GH -->|webhooks| WH
+  CL -->|MCP tools, OAuth| MCP
+  CL -->|its own connectors| G
+```
+
+---
+
+## 4. Core flows
+
+### 4.1 You move a card on your phone
+1. PWA updates optimistically → `PATCH /api/cards/{id}` with `column_id`, `position` and `version`.
+2. FastAPI checks your role → updates `cards` + inserts a `card_events` row **in one transaction**. A stale `version` returns `409`; the client refetches.
+3. Realtime pushes the change to your other devices and to other project members.
+4. Sync worker picks up the event. If the project is linked to GitHub, it updates the issue's labels and open/closed state.
+5. The resulting GitHub webhook is recognized as our own and ignored (see §8.3).
+
+If the home server is unreachable, the PWA shows "Offline: changes paused" and keeps the board readable.
+
+### 4.2 Someone edits the issue on GitHub
+1. Webhook arrives → verify HMAC signature → record `X-GitHub-Delivery` (dedupe) → queue → reply `202` in well under 1 s.
+2. Worker maps the issue to its card via `external_ref` → applies the change with `origin = github`. No outbound sync for that event.
+
+### 4.3 Claude's morning triage
+Runs as a Claude **scheduled task** (weekday mornings) or on demand from chat/Duet. Prompt draft: [Appendix A](#appendix-a-morning-triage-prompt-draft).
+1. Claude reads Gmail (last 24 h) and Calendar (next 48 h) with its own connectors.
+2. For each item that needs you: `upsert_card` into your private **Life Inbox** project, keyed `gmail:<threadId>` / `gcal:<eventId>`. Re-runs update cards and never duplicate them.
+3. Sets `critical` + `critical_reason` (e.g. "contract due tomorrow").
+4. Where it needs a decision: `ask_question` (optional quick-reply options).
+5. Reads your answers from the last run (`list_answers`) and acts on them.
+
+### 4.4 Today view
+See §6.
+
+---
+
+## 5. Data model
+
+All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UTC); each user's `timezone` decides what "today" means.
+
+| Table | Key columns | Notes |
+|---|---|---|
+| `profiles` | `id` (= `auth.users.id`), `display_name`, `avatar_url`, `timezone` | Created on first sign-in (trigger). |
+| `projects` | `id`, `name`, `kind` (`business` \| `personal`), `color`, `icon`, `is_private_inbox`, `archived_at`, `created_by` | Sharing boundary. |
+| `project_members` | `project_id`, `user_id`, `role` (`owner` \| `editor` \| `approver` \| `viewer`), `added_by`, `added_at` | PK (`project_id`, `user_id`). |
+| `project_invites` | `id`, `project_id`, `role`, `token_hash`, `locked_email` (nullable), `max_uses`, `uses`, `expires_at`, `created_by`, `revoked_at` | Raw token is never stored. |
+| `board_columns` | `id`, `project_id`, `name`, `slug`, `category`, `position`, `wip_limit` | `category` ∈ `inbox, backlog, todo, in_progress, blocked, pending_approval, done`. Named to avoid confusion with `information_schema.columns`. |
+| `cards` | `id`, `project_id`, `column_id`, `title`, `body_md`, `position` (float), `priority` (0–3), `due_at`, `start_at`, `assignee_id`, `critical`, `critical_reason`, `source`, `external_ref`, `external_url`, `version`, `created_by`, `completed_at`, timestamps | `source` ∈ `manual, github_issue, gmail, gcal, claude`. Unique (`project_id`, `external_ref`). |
+| `card_events` | `id` (bigint identity), `card_id`, `project_id`, `actor_id`, `origin` (`user` \| `claude` \| `github` \| `system`), `kind`, `diff` (jsonb), `sync_state`, `attempts`, `last_error`, `created_at` | Activity feed **and** sync outbox. `actor_id` = the human the change is attributed to; `origin` = which channel made it. |
+| `comments` | `id`, `project_id`, `card_id`, `author_type` (`user` \| `claude`), `author_id`, `kind` (`note` \| `question` \| `answer`), `body`, `options` (jsonb), `answer_to`, `resolved_at` | Claude's questions + your answers. `project_id` is denormalized for RLS and Realtime filters. |
+| `today_items` | `user_id`, `day` (date), `card_id`, `rank`, `done_at` | PK (`user_id`, `day`, `card_id`). Personal; never shared. |
+| `integrations` | `id`, `project_id`, `provider` (`github`), `config` (jsonb: `repo`, `label_map`), `installation_id`, `cursor` (jsonb), `status`, `last_error` | One per linked repo. |
+| `webhook_deliveries` | `delivery_id` (PK), `event`, `received_at`, `processed_at`, `status` | Dedupe + debugging. |
+
+**`external_ref` formats:** `gh:<owner>/<repo>#<n>` · `gmail:<threadId>` · `gcal:<eventId>`
+
+**Default column templates**
+
+| Template | Columns (category) |
+|---|---|
+| Business | Backlog (backlog) · To do (todo) · In progress (in_progress) · Pending approval (pending_approval) · Done (done) |
+| Life Inbox (private) | Needs review (inbox) · To do (todo) · Waiting (blocked) · Done (done) |
+| Family / shared life | To do (todo) · Doing (in_progress) · Done (done) |
+
+**Ordering:** cards use float `position`. Inserting between two cards takes the midpoint; a column is renumbered when gaps get too small.
+
+**Email privacy:** Gmail cards store only sender, subject, a ≤200-char summary and a link back to Gmail, never full message bodies.
+
+---
+
+## 6. Today view
+
+**Candidates** for user U on day D (U's timezone), from projects U belongs to:
+1. Cards U pinned to D (`today_items`)
+2. Cards **assigned to U** that are due on or before D and not done
+3. `gcal` cards starting on D (U's private inbox)
+4. `critical` cards in U's inbox column
+5. `in_progress` cards assigned to U
+
+**Order:** U's manual `rank` for D first. Unranked cards follow, sorted by critical → due time → priority.
+
+**Implementation:** a Postgres function `today_candidates(day)` (security invoker, so RLS applies). The PWA calls it directly through Supabase; the MCP `get_today` tool calls the same function.
+
+**Phone gestures:** drag to reorder · swipe right = done · swipe left = move to tomorrow · tap = card sheet.
+
+**Progress:** "done today" counter, per-project progress ring (done vs. open this week), and a recent-activity strip from `card_events`.
+
+Other members' cards show up in your Today view only when assigned to you. Your pins and ranks are never visible to others.
+
+---
+
+## 7. Sharing, roles and invites (MVP)
+
+### Roles (per project)
+| Action | viewer | approver | editor | owner |
+|---|:-:|:-:|:-:|:-:|
+| See project, cards, comments | ✓ | ✓ | ✓ | ✓ |
+| Comment / answer questions | ✓ | ✓ | ✓ | ✓ |
+| Create, edit, move cards | | | ✓ | ✓ |
+| Move cards **out of** Pending approval | | ✓ | | ✓ |
+| Manage columns + GitHub link | | | | ✓ |
+| Invite, change roles, remove members | | | | ✓ |
+
+*Default suggestions:* family → **editor** · employees → **editor** · business partner signing off work → **approver** · friend just following along → **viewer**.
+
+### Invite flow
+1. Owner → project **Share** → pick role → choose:
+   - **Open link** (good for family): anyone with the link can join, up to `max_uses`, until it expires (default 7 days).
+   - **Locked to email** (good for business): only the Google account with that email can join.
+2. The app creates a random 32-byte token (only its SHA-256 hash is stored) → `https://<github-user>.github.io/project-life-kanban/invite/<token>` → phone **share sheet** (Web Share API) to text, WhatsApp or email.
+3. Invitee opens the link → **Sign in with Google** → sees "*Quang invited you to **Littel Lifts – Ops** as Editor*" → **Accept** → `project_members` row added in one transaction (checks expiry, uses, revoked, email lock).
+4. Owner sees members and pending invites, and can change roles, remove members or revoke links.
+
+Accepting an invite needs the home server to be awake, because it's a write.
+
+### Privacy guardrails
+- **The project is the boundary.** Members see every card in a project they belong to and nothing else.
+- Each user gets a **private Life Inbox** (`is_private_inbox = true`, can't be shared). Claude's Gmail/Calendar cards **always** land there.
+- Moving a card from a private project into a shared one shows a confirmation ("Visible to 3 people").
+- Each invited person can connect **their own** Claude to the board. OAuth signs them in as themselves, so Claude only sees their projects.
+
+### Enforcement (defense in depth)
+- FastAPI `permissions.py` checks role on every write (REST, MCP, worker).
+- Postgres RLS via a `security definer` function `is_member(project_id, min_role)` applies to every read, including the PWA's direct queries and Realtime subscriptions.
+- The service-role key exists only on the home server.
+
+---
+
+## 8. GitHub two-way sync (Issues)
+
+Configured per project: `repo` + `label_map`. One GitHub App, installed on the Kit repo first.
+
+### 8.1 Mapping
+| Board | GitHub |
+|---|---|
+| Card title / body | Issue title / body |
+| Column (non-done) | Open issue + label from `label_map` (default `status:<column-slug>`) |
+| Done-category column | Issue **closed** (reopened → back to To do) |
+| Assignee | Assignee (only if the GitHub user is linked to a member) |
+
+- **Webhook events:** `issues` (opened, edited, labeled, unlabeled, closed, reopened, assigned), `installation`.
+- **App permissions:** Issues read/write, Metadata read. No Contents access needed.
+- **Linking a repo:** imports open issues into the board. Issues without a `status:` label go to Backlog, and the app adds the label.
+
+### 8.2 Reliability
+- **Outbox:** the worker claims `card_events` with `FOR UPDATE SKIP LOCKED`, retries with exponential backoff, and after 5 failures marks the event `failed` and shows a sync-error badge on the project.
+- **Reconcile job, on startup and every 15 min:** pulls issues updated since `cursor.issues_since`. This catches webhooks missed while the home server was asleep, since GitHub doesn't retry them. It also pushes any outbox events queued while GitHub was unreachable.
+- **Dedupe:** skip any `X-GitHub-Delivery` already in `webhook_deliveries`.
+
+### 8.3 Loop + conflict rules
+- Every change records its `origin`. The worker only pushes events whose origin isn't `github`.
+- Ignore webhooks whose `sender` is our App's bot user.
+- Conflicts: last write wins per field (by timestamp). The overwritten value is kept in `card_events.diff`, so nothing is silently lost.
+
+**Later:** `TASKS.md` sync is out of scope. Repo task files will be migrated to Issues separately.
+
+---
+
+## 9. Claude connector (MCP)
+
+**Endpoint:** `https://<machine>.<tailnet>.ts.net/mcp` (Streamable HTTP), built with the official `mcp` Python SDK (`FastMCP`), mounted in FastAPI. FastAPI's lifespan runs `mcp.session_manager.run()`.
+
+**Auth:** Supabase **OAuth 2.1 server** (currently beta) with dynamic client registration.
+Claude adds the custom connector → discovers `/.well-known/oauth-protected-resource` → Supabase authorize → **consent page in the Vue app** (`/oauth/consent` on github.io) → token → FastAPI validates the JWT against Supabase JWKS → acts as that user, with their roles.
+*Fallback if the beta misbehaves:* a personal API token sent as a request header (header auth is in limited beta in Claude; Claude Code supports headers when adding an MCP server).
+
+**Tools**
+
+| Tool | Purpose |
+|---|---|
+| `list_projects()` | Projects you can see, with columns + your role |
+| `get_board(project)` | Cards grouped by column |
+| `get_today(date?)` | Your Today list, in your order |
+| `search_cards(query, project?)` | Find cards |
+| `upsert_card(project?, external_ref?, title, body?, column?, due_at?, critical?, critical_reason?, source_url?)` | Idempotent create/update. Defaults to your private Life Inbox. |
+| `move_card(card, column)` | Respects roles and approval rules |
+| `add_comment(card, text)` | Note on a card |
+| `ask_question(card, question, options?)` | Shows a **"Claude asks"** chip; you answer in-app |
+| `list_answers(since)` | Your replies since the last run |
+| `complete_card(card, note?)` | Mark done |
+
+**Guardrails:** no delete tools · Claude can't move cards out of Pending approval · Claude can't invite people or change roles · every action is logged with `actor_type = claude` · rate-limited per user.
+
+**Where it works:** custom connectors added in claude.ai are available in Claude chat, desktop, mobile and Claude Code, and to scheduled tasks. Claude connects from Anthropic's cloud, so **the home server must be awake** when Claude runs. *To verify during Phase 3:* that Claude Duet uses custom connectors. If it doesn't, the scheduled task covers the morning triage.
+
+---
+
+## 10. Frontend structure (`web/`)
+
+```
+web/src/
+  main.ts · router.ts · supabase.ts
+  api/          client.ts (writes → FastAPI) + generated API and DB types
+  stores/       auth · projects · board · today · realtime · serverStatus
+  views/        TodayView · ProjectsView · BoardView · SettingsView
+                InviteAcceptView · ShareView · OAuthConsentView
+  components/   KanbanColumn · CardItem · CardSheet (bottom sheet)
+                ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
+```
+
+**Mobile UX**
+- Board = horizontal snap-scroll, one column per screen width. Columns are tabs on top.
+- Drag within a column (`vue-draggable-plus` / SortableJS, touch-friendly, long-press to start).
+- Moving across columns uses a **"Move to…" bottom sheet**, which is more reliable than dragging across columns on a phone. Desktop gets full drag-and-drop.
+
+**PWA:** installable, app shell cached, last-loaded data viewable offline (read-only).
+
+**GitHub Pages specifics:** Vite `base: '/project-life-kanban/'`. Copy `index.html` → `404.html` at build so deep links (`/invite/<token>`, `/oauth/consent`) work. Supabase auth uses the **PKCE** flow. Supabase redirect URLs: the github.io URL + `http://localhost:5173`.
+
+---
+
+## 11. Backend structure (`api/`)
+
+```
+api/app/
+  main.py          FastAPI app; lifespan starts MCP session manager + worker
+  config.py        pydantic-settings (env vars)
+  db.py            SQLAlchemy 2.0 async engine/session
+  auth.py          verify Supabase JWT (JWKS) → CurrentUser
+  permissions.py   role checks (single source of truth)
+  models/          SQLAlchemy models (mirror SQL migrations)
+  schemas/         Pydantic request/response models
+  services/        projects · cards · today · invites · comments   ← all business logic
+  routers/         thin REST layers over services
+  mcp/server.py    MCP tools → services
+  integrations/github/
+                   app_client.py · webhooks.py · issues_sync.py
+  worker/          outbox.py · reconcile.py
+api/tests/         pytest: services, permissions per role, issue mapping
+supabase/tests/    pgTAP (`supabase test db`): schema, signup defaults, RLS, today_candidates
+api/Dockerfile     same image runs at home now, on Fly.io later
+```
+
+The worker runs **in-process** as an asyncio task. That's fine for one machine, and `SKIP LOCKED` keeps it safe if we ever run two.
+
+---
+
+## 12. Security checklist
+
+- Frontend ships only the Supabase **anon** key. Service-role key, GitHub App private key and webhook secret live in the home server's `.env`, which is never committed.
+- RLS on every table, tested with pgTAP (`supabase test db`) locally and in CI.
+- **Funnel exposes only the API port.** Every route requires a Supabase JWT, an OAuth token or a valid webhook signature. FastAPI `/docs` is disabled outside local dev.
+- GitHub webhooks: verify `X-Hub-Signature-256` over the raw body.
+- CORS allows only the github.io origin (+ localhost in dev).
+- Invite tokens: 32 random bytes, hashed at rest, expiring, revocable, use-counted.
+- MCP: validate issuer, audience and expiry; role checks per tool; no destructive tools.
+- Minimal email data (§5).
+
+---
+
+## 13. Environments + CI/CD
+
+| Environment | Web | API | Database |
+|---|---|---|---|
+| Local dev | `npm run dev` | `uv run uvicorn app.main:app --reload` | `supabase start` (Docker) |
+| Home (what family uses) | GitHub Pages | Docker Compose on the home computer + `tailscale funnel --bg 8000` | Supabase cloud (Free) |
+| Production (later) | GitHub Pages | Fly.io, same image | Supabase Pro |
+
+| Workflow | Trigger | Does |
+|---|---|---|
+| `ci.yml` | every PR / push | web: `vue-tsc`, ESLint, Vitest · api: Ruff, Pyright, pytest · db: `supabase test db` · generated types up to date |
+| `web-deploy.yml` | push to `main` touching `web/**` | build → `actions/deploy-pages` |
+| `db-migrate.yml` | push to `main` touching `supabase/migrations/**` | `supabase db push` |
+| *(home API)* | manual | `scripts/home-up.sh`: `git pull` → `docker compose up -d --build` |
+
+**Home server requirements:**
+- Docker Desktop, with `restart: unless-stopped` in Compose.
+- Tailscale with Funnel enabled. On macOS, Funnel needs the App Store or Standalone version of Tailscale.
+- The computer must not sleep (on a Mac: Energy settings → prevent automatic sleeping on power adapter).
+
+**Local webhooks:** `gh webhook forward` or point a dev GitHub App at the Funnel URL.
+
+---
+
+## 14. Running cost (home mode)
+
+| Item | Cost |
+|---|---|
+| GitHub Pages + Actions | Private repo: Pages needs GitHub Pro (~$4/mo) or higher. Actions minutes on private repos are metered (free quota included). |
+| Supabase Free | $0. Pauses after ~1 week of low activity; daily use keeps it awake. |
+| Home computer + Tailscale Personal (Funnel) | $0 (electricity aside) |
+| Claude | Your existing plan. Custom connectors work on all plans (Free plan: one). |
+| *Later, production:* Fly.io ≈ $2–5/mo + Supabase Pro $25/mo | n/a until then |
+
+---
+
+## 15. Risks + resolved questions
+
+| Risk | Mitigation |
+|---|---|
+| Home server asleep or offline | Boards stay readable (direct Supabase reads). Writes, invites, Claude and GitHub sync pause. Reconcile runs on startup. Prevent sleep. Fly.io when it matters. |
+| Supabase OAuth 2.1 server is beta | Header-token fallback (§9) |
+| Duet's custom-connector support unverified | Scheduled task does the triage either way |
+| GitHub doesn't retry failed webhooks | Reconcile on startup + every 15 min |
+| Private repo + Pages needs a paid plan | Upgrade to GitHub Pro, or make the repo public (no secrets live in it) |
+| Cross-column drag is fiddly on phones | "Move to…" sheet as the primary mobile action |
+
+**Resolved 2026-11-30:** free `github.io` address · **private** repo, with work tracked in GitHub Issues + milestones · home use only for now · Kit repo syncs through **Issues** (`TASKS.md` migrated separately) · all invitees use Google accounts.
+
+---
+
+## Appendix A: Morning triage prompt (draft)
+
+> Every weekday at ~6:40 AM America/Chicago (the home server must be awake). Use the Gmail, Google Calendar and **Life Kanban** connectors.
+> 1. `list_answers` since your last run and act on my answers (move, complete, or update cards).
+> 2. Gmail, last 24 h: threads that need a reply, decision, payment, signature or deadline from me. Skip newsletters, receipts and automated notifications. For each one, `upsert_card` in my Life Inbox (`external_ref = gmail:<threadId>`). Title = the action ("Reply to Dana re: invoice"). Body = sender, subject, 1–2 line summary, link. `critical = true` with a reason if the deadline is ≤ 48 h or it's from a key client/partner.
+> 3. Calendar, today + tomorrow: events needing prep, travel or an RSVP → `upsert_card` (`gcal:<eventId>`, `due_at` = start).
+> 4. Never create duplicates: update existing cards. Never delete anything, send email, or accept or decline invites.
+> 5. If unsure whether something matters, create the card and `ask_question` with 2–3 options.
+> 6. Finish with a 3-line summary: new critical items, questions waiting on me, and what's due today.
