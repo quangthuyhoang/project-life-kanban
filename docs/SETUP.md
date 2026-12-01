@@ -21,6 +21,15 @@ make dev-web   # web app on http://localhost:5173/project-life-kanban/
 
 Before opening a PR: `make lint typecheck test`. After schema or API changes: `make types`. Run `make` to list every target.
 
+## Local database
+The local Supabase stack runs in Docker and is configured in `supabase/config.toml`.
+
+- `make dev-db` starts it, `make stop-db` stops it. The first start pulls images and can take several minutes.
+- `supabase status` prints the API URL, the publishable (anon) key and the JWT secret. These are local-only defaults: copy them into your `.env` files, never into committed files.
+- Studio: http://127.0.0.1:54323 · local email inbox: http://127.0.0.1:54324
+- Sign in locally: enter any email on the sign-in page, then open the magic link from the local inbox. No Google credentials are needed; Google sign-in is production only.
+- `supabase db reset` rebuilds the database from migrations plus `supabase/seed.sql`.
+
 ## Environment variables
 Every variable is also listed in the matching `.env.example`. Never commit real values.
 
