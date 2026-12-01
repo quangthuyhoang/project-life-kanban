@@ -35,6 +35,12 @@ Every variable is also listed in the matching `.env.example`. Never commit real 
 
 | Variable | Where | Example | Notes |
 |---|---|---|---|
+| `APP_ENV` | `api/.env` | `local` | `local`, `home` or `prod`. `/docs` is served only when `local`. |
+| `CORS_ORIGINS` | `api/.env` | `http://localhost:5173` | Comma-separated allowed browser origins. Home: the github.io origin. |
+| `SUPABASE_URL` | `api/.env` | `http://127.0.0.1:54321` | Supabase API URL. |
+| `SUPABASE_DB_URL` | `api/.env` | `postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres` | Home uses the Supabase Session pooler URL with the `postgresql+asyncpg://` scheme. |
+| `SUPABASE_JWT_SECRET` | `api/.env` | *(empty)* | Optional legacy HS256 secret. |
+| `JWT_AUDIENCE` | `api/.env` | `authenticated` | Expected JWT audience. |
 
 ## Cloud setup
 Accounts, keys and repo settings (Supabase project, Google OAuth client, GitHub secrets, Pages, Tailscale) are a human checklist: see issue [#1](https://github.com/quangthuyhoang/project-life-kanban/issues/1).
