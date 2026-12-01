@@ -26,6 +26,9 @@ Every variable is also listed in the matching `.env.example`. Never commit real 
 
 | Variable | Where | Example | Notes |
 |---|---|---|---|
+| `VITE_SUPABASE_URL` | `web/.env.local` | `http://127.0.0.1:54321` | Supabase API URL (local from `supabase status`; cloud project URL in production) |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | `web/.env.local` | `sb_publishable_...` | Publishable key (or legacy anon key) from `supabase status`. Safe for the browser. |
+| `VITE_API_BASE_URL` | `web/.env.local` | `http://127.0.0.1:8000` | FastAPI base URL that all writes go through |
 
 ## Cloud setup
 Accounts, keys and repo settings (Supabase project, Google OAuth client, GitHub secrets, Pages, Tailscale) are a human checklist: see issue [#1](https://github.com/quangthuyhoang/project-life-kanban/issues/1).
