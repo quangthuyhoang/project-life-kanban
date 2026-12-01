@@ -27,4 +27,6 @@ docs/                ARCHITECTURE.md · ROADMAP.md
 - [Roadmap](docs/ROADMAP.md): MVP phases with exit tests
 
 ## Local development
-Set up in Roadmap Phase 0. Commands will be listed here.
+Full setup, prerequisites and environment variables: [docs/SETUP.md](docs/SETUP.md).
+Main targets: `make setup` · `make dev-db` · `make dev-api` · `make dev-web` · `make lint typecheck test`.
+Run `make` to list them all.
