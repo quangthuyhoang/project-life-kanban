@@ -1,0 +1,1 @@
+-- Seed data loaded by `supabase db reset`. Intentionally empty for now.

@@ -21,11 +21,26 @@ make dev-web   # web app on http://localhost:5173/project-life-kanban/
 
 Before opening a PR: `make lint typecheck test`. After schema or API changes: `make types`. Run `make` to list every target.
 
+## Local database
+The local Supabase stack runs in Docker and is configured in `supabase/config.toml`.
+
+- `make dev-db` starts it, `make stop-db` stops it. The first start pulls images and can take several minutes.
+- `supabase status` prints the API URL, the publishable (anon) key and the JWT secret. These are local-only defaults: copy them into your `.env` files, never into committed files.
+- Studio: http://127.0.0.1:54323 · local email inbox: http://127.0.0.1:54324
+- Sign in locally: enter any email on the sign-in page, then open the magic link from the local inbox. No Google credentials are needed; Google sign-in is production only.
+- `supabase db reset` rebuilds the database from migrations plus `supabase/seed.sql`.
+
 ## Environment variables
 Every variable is also listed in the matching `.env.example`. Never commit real values.
 
 | Variable | Where | Example | Notes |
 |---|---|---|---|
+| `APP_ENV` | `api/.env` | `local` | `local`, `home` or `prod`. `/docs` is served only when `local`. |
+| `CORS_ORIGINS` | `api/.env` | `http://localhost:5173` | Comma-separated allowed browser origins. Home: the github.io origin. |
+| `SUPABASE_URL` | `api/.env` | `http://127.0.0.1:54321` | Supabase API URL. |
+| `SUPABASE_DB_URL` | `api/.env` | `postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres` | Home uses the Supabase Session pooler URL with the `postgresql+asyncpg://` scheme. |
+| `SUPABASE_JWT_SECRET` | `api/.env` | *(empty)* | Optional legacy HS256 secret. |
+| `JWT_AUDIENCE` | `api/.env` | `authenticated` | Expected JWT audience. |
 | `VITE_SUPABASE_URL` | `web/.env.local` | `http://127.0.0.1:54321` | Supabase API URL (local from `supabase status`; cloud project URL in production) |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | `web/.env.local` | `sb_publishable_...` | Publishable key (or legacy anon key) from `supabase status`. Safe for the browser. |
 | `VITE_API_BASE_URL` | `web/.env.local` | `http://127.0.0.1:8000` | FastAPI base URL that all writes go through |
