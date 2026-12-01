@@ -25,6 +25,3 @@ supabase/.branches/
 .idea/
 .vscode/*
 !.vscode/extensions.json
-
-# Roadmap script state (local)
-scripts/roadmap/issue_map_*.json
