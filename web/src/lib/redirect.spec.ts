@@ -25,7 +25,7 @@ describe('toSafeRedirect', () => {
 })
 
 describe('saveRedirect / consumeRedirect', () => {
-  beforeEach(() => sessionStorage.clear())
+  beforeEach(() => localStorage.clear())
 
   it('round-trips a safe path once', () => {
     saveRedirect('/projects')
@@ -38,8 +38,21 @@ describe('saveRedirect / consumeRedirect', () => {
     expect(consumeRedirect()).toBeNull()
   })
 
+  it('ignores a saved path older than 15 minutes', () => {
+    saveRedirect('/projects', 1_000)
+    expect(consumeRedirect(1_000 + 16 * 60 * 1000)).toBeNull()
+  })
+
+  it('ignores malformed stored JSON', () => {
+    localStorage.setItem('auth.redirect', '{nope')
+    expect(consumeRedirect()).toBeNull()
+  })
+
   it('ignores a tampered stored value', () => {
-    sessionStorage.setItem('auth.redirect', 'https://evil.com')
+    localStorage.setItem(
+      'auth.redirect',
+      JSON.stringify({ path: 'https://evil.com', savedAt: Date.now() }),
+    )
     expect(consumeRedirect()).toBeNull()
   })
 })

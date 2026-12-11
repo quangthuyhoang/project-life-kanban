@@ -38,7 +38,7 @@ async function mountOn({ router, pinia }: ReturnType<typeof setup>): Promise<voi
 
 beforeEach(() => {
   vi.useFakeTimers()
-  sessionStorage.clear()
+  localStorage.clear()
   auth.onAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } })
 })
 afterEach(() => vi.useRealTimers())
@@ -58,11 +58,22 @@ describe('AuthCallbackView', () => {
     expect(router.currentRoute.value.path).toBe('/projects')
   })
 
-  it('goes to sign-in with an error when no session arrives in time', async () => {
+  it('goes to sign-in with an error immediately when the exchange already failed', async () => {
+    auth.getSession.mockResolvedValue({ data: { session: null }, error: null })
+    const ctx = setup()
+    await useAuthStore().init()
+    await mountOn(ctx)
+    await flushPromises()
+    expect(ctx.router.currentRoute.value.path).toBe('/sign-in')
+    expect(ctx.router.currentRoute.value.query.error).toBe('callback')
+  })
+
+  it('falls back to sign-in after the timeout if init never finishes', async () => {
     auth.getSession.mockResolvedValue({ data: { session: null }, error: null })
     const ctx = setup()
     const { router } = ctx
-    await useAuthStore().init()
+    auth.getSession.mockReturnValue(new Promise(() => undefined))
+    void useAuthStore().init()
     await mountOn(ctx)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(router.currentRoute.value.path).toBe('/sign-in')

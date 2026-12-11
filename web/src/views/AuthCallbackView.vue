@@ -13,16 +13,22 @@ const { ready, isSignedIn } = storeToRefs(auth)
 const route = useRoute()
 const router = useRouter()
 
-const timer = window.setTimeout(() => {
-  if (isSignedIn.value) return
+function failToSignIn(): void {
   router.replace({ name: 'sign-in', query: { error: 'callback' } }).catch(() => undefined)
+}
+
+// Safety net only: normally the watcher below decides as soon as init() has resolved.
+const timer = window.setTimeout(() => {
+  if (!isSignedIn.value) failToSignIn()
 }, TIMEOUT_MS)
 
 const stop = watch(
   [ready, isSignedIn],
   ([isReady, signedIn]) => {
-    if (!isReady || !signedIn) return
+    if (!isReady) return
     window.clearTimeout(timer)
+    // init() resolved after supabase-js tried the ?code= exchange, so no session means it failed.
+    if (!signedIn) return failToSignIn()
     const target = consumeRedirect() ?? toSafeRedirect(route.query.redirect) ?? DEFAULT_REDIRECT
     router.replace(target).catch(() => undefined)
   },
