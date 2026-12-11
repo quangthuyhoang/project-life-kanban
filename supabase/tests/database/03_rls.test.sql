@@ -2,7 +2,7 @@
 -- Runs in a transaction that is rolled back, so the test data never persists.
 begin;
 
-select plan(30);
+select plan(37);
 
 -- Fixtures: users A and B (the signup trigger creates their profiles and inboxes) --------------
 
@@ -114,11 +114,11 @@ select is((select count(*) from public.webhook_deliveries), 0::bigint, 'A sees n
 select throws_ok(
   $$ insert into public.cards (project_id, column_id, title, position, created_by)
      select project_id, column_id, 'sneaky', 1, '00000000-0000-0000-0000-0000000000a1' from fx $$,
-  '42501', null, 'A cannot insert cards'
+  '42501', 'permission denied for table cards', 'A cannot insert cards (privilege revoked, not just RLS)'
 );
 select throws_ok(
   $$ update public.projects set name = 'renamed' $$,
-  '42501', null, 'A cannot update projects'
+  '42501', 'permission denied for table projects', 'A cannot update projects (privilege revoked, not just RLS)'
 );
 
 reset role;
@@ -137,6 +137,14 @@ select results_eq(
 select is((select count(*) from public.cards), 0::bigint, 'B cannot see A''s cards yet');
 select is((select count(*) from public.profiles where id = '00000000-0000-0000-0000-0000000000a1'),
   0::bigint, 'B cannot see A''s profile yet');
+select is((select count(*) from public.board_columns), 4::bigint, 'B sees only B''s own four columns');
+select is((select count(*) from public.card_events), 0::bigint, 'B cannot see A''s card events yet');
+select is((select count(*) from public.comments), 0::bigint, 'B cannot see A''s comments yet');
+select results_eq(
+  $$ select user_id::text from public.project_members $$,
+  $$ values ('00000000-0000-0000-0000-0000000000b1') $$,
+  'B sees only B''s own membership row'
+);
 
 reset role;
 
@@ -177,6 +185,12 @@ select is((select count(*) from public.cards), 1::bigint, 'B sees A''s card');
 select is(
   (select count(*) from public.profiles where id = '00000000-0000-0000-0000-0000000000a1'),
   1::bigint, 'B sees A''s profile once they share a project'
+);
+select is((select count(*) from public.card_events), 1::bigint, 'B sees A''s card event');
+select is((select count(*) from public.comments), 1::bigint, 'B sees A''s comment');
+select is(
+  (select count(*) from public.project_members where project_id = (select project_id from fx)),
+  2::bigint, 'B sees both members of A''s project'
 );
 select is((select count(*) from public.project_invites), 0::bigint, 'B (viewer) cannot see invites');
 select is((select count(*) from public.integrations), 0::bigint, 'B (viewer) cannot see integrations');
