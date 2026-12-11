@@ -12,6 +12,8 @@ export default tseslint.config(
   {
     files: ['**/*.vue'],
     languageOptions: { parserOptions: { parser: tseslint.parser } },
+    // TypeScript already reports undefined names; no-undef doesn't know browser globals here.
+    rules: { 'no-undef': 'off' },
   },
   { rules: { '@typescript-eslint/no-explicit-any': 'error' } },
   prettier,

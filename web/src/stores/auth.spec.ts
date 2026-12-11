@@ -1,0 +1,84 @@
+// Tests for the auth store and the router guard, mocking the Supabase client at the boundary.
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory } from 'vue-router'
+
+const auth = vi.hoisted(() => ({
+  getSession: vi.fn(),
+  onAuthStateChange: vi.fn(),
+  signInWithOAuth: vi.fn(),
+  signInWithOtp: vi.fn(),
+  signOut: vi.fn(),
+}))
+vi.mock('@/lib/supabase', () => ({ supabase: { auth } }))
+
+import { useAuthStore } from '@/stores/auth'
+import { createAppRouter } from '@/router'
+
+const SESSION = { access_token: 'tok', user: { id: 'u1' } }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.stubEnv('BASE_URL', '/project-life-kanban/')
+  setActivePinia(createPinia())
+  auth.getSession.mockResolvedValue({ data: { session: null }, error: null })
+  auth.onAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } })
+  auth.signInWithOAuth.mockResolvedValue({ error: null })
+  auth.signInWithOtp.mockResolvedValue({ error: null })
+})
+
+describe('auth store', () => {
+  it('init is idempotent and registers one listener', async () => {
+    const store = useAuthStore()
+    await Promise.all([store.init(), store.init()])
+    await store.init()
+    expect(auth.getSession).toHaveBeenCalledTimes(1)
+    expect(auth.onAuthStateChange).toHaveBeenCalledTimes(1)
+    expect(store.ready).toBe(true)
+  })
+
+  it('exposes the session, user and access token after init', async () => {
+    auth.getSession.mockResolvedValue({ data: { session: SESSION }, error: null })
+    const store = useAuthStore()
+    await store.init()
+    expect(store.isSignedIn).toBe(true)
+    expect(store.accessToken).toBe('tok')
+    expect(store.user?.id).toBe('u1')
+  })
+
+  it('signInWithGoogle requests the google provider with the callback URL', async () => {
+    const result = await useAuthStore().signInWithGoogle()
+    expect(result).toEqual({ ok: true })
+    const arg = auth.signInWithOAuth.mock.calls[0]?.[0]
+    expect(arg.provider).toBe('google')
+    expect(arg.options.redirectTo).toMatch(/\/project-life-kanban\/auth\/callback$/)
+  })
+
+  it('signInWithEmail returns the error as a value', async () => {
+    auth.signInWithOtp.mockResolvedValue({ error: { message: 'boom' } })
+    expect(await useAuthStore().signInWithEmail('a@b.co')).toEqual({ ok: false, error: 'boom' })
+  })
+})
+
+describe('router guard', () => {
+  it('sends an unauthenticated user from /projects to sign-in with a redirect', async () => {
+    const router = createAppRouter(createMemoryHistory('/project-life-kanban/'))
+    await router.push('/projects')
+    expect(router.currentRoute.value.fullPath).toBe('/sign-in?redirect=/projects')
+    expect(router.currentRoute.value.query.redirect).toBe('/projects')
+  })
+
+  it('sends a signed-in user from /sign-in to /today', async () => {
+    auth.getSession.mockResolvedValue({ data: { session: SESSION }, error: null })
+    const router = createAppRouter(createMemoryHistory('/project-life-kanban/'))
+    await router.push('/sign-in')
+    expect(router.currentRoute.value.path).toBe('/today')
+  })
+
+  it('lets a signed-in user reach a protected route', async () => {
+    auth.getSession.mockResolvedValue({ data: { session: SESSION }, error: null })
+    const router = createAppRouter(createMemoryHistory('/project-life-kanban/'))
+    await router.push('/projects')
+    expect(router.currentRoute.value.path).toBe('/projects')
+  })
+})
