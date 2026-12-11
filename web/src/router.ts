@@ -1,8 +1,58 @@
-// Vue Router setup; a single placeholder route until the auth/app-shell issues replace it.
-import { createRouter, createWebHistory, type Router } from 'vue-router'
-import HomeView from './views/HomeView.vue'
+// Vue Router setup: public auth routes, protected app routes and the auth guard.
+import { createRouter, createWebHistory, type Router, type RouterHistory } from 'vue-router'
+import SignInView from '@/views/SignInView.vue'
+import { useAuthStore } from '@/stores/auth'
 
-export const router: Router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
-  routes: [{ path: '/', name: 'home', component: HomeView }],
-})
+declare module 'vue-router' {
+  interface RouteMeta {
+    requiresAuth?: boolean
+  }
+}
+
+/** Builds the router; history is injectable so tests can use an in-memory one. */
+export function createAppRouter(history: RouterHistory): Router {
+  const router = createRouter({
+    history,
+    routes: [
+      { path: '/sign-in', name: 'sign-in', component: SignInView },
+      {
+        path: '/auth/callback',
+        name: 'auth-callback',
+        component: () => import('@/views/AuthCallbackView.vue'),
+      },
+      { path: '/', redirect: '/today' },
+      {
+        path: '/today',
+        name: 'today',
+        component: () => import('@/views/TodayView.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
+        path: '/projects',
+        name: 'projects',
+        component: () => import('@/views/ProjectsView.vue'),
+        meta: { requiresAuth: true },
+      },
+      {
+        path: '/settings',
+        name: 'settings',
+        component: () => import('@/views/SettingsView.vue'),
+        meta: { requiresAuth: true },
+      },
+    ],
+  })
+
+  router.beforeEach(async (to) => {
+    const auth = useAuthStore()
+    await auth.init()
+    if (to.meta.requiresAuth && !auth.isSignedIn) {
+      return { name: 'sign-in', query: { redirect: to.fullPath } }
+    }
+    if (to.name === 'sign-in' && auth.isSignedIn) return { name: 'today' }
+    return true
+  })
+
+  return router
+}
+
+export const router: Router = createAppRouter(createWebHistory(import.meta.env.BASE_URL))
