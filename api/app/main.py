@@ -8,16 +8,22 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
 from app.config import get_settings
+from app.db import create_engine, create_session_factory
 from app.logging_config import configure_logging
 from app.routers import health
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Start and stop long-lived resources."""
-    # Start: DB engine (#12), MCP session manager and outbox worker (later phases).
+    # The engine connects lazily, so the app starts even when the database is down.
+    engine = create_engine(get_settings())
+    app.state.engine = engine
+    app.state.session_factory = create_session_factory(engine)
+    # Start: MCP session manager and outbox worker (later phases).
     yield
-    # Stop: dispose the DB engine, MCP session manager and worker here.
+    # Stop: MCP session manager and worker here (later phases).
+    await engine.dispose()
 
 
 def create_app() -> FastAPI:

@@ -1,36 +1,84 @@
 """Tests for /health, docs gating and CORS behaviour."""
 
-from collections.abc import Iterator
+import asyncio
+from collections.abc import AsyncIterator
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app import __version__
 from app.config import get_settings
+from app.db import get_session
 from app.main import create_app
 
 ALLOWED = "http://localhost:5173"
 
 
-@pytest.fixture(autouse=True)
-def clear_settings_cache() -> Iterator[None]:
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
+class FakeSession:
+    """Stands in for AsyncSession; `error` makes execute fail."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+
+    async def execute(self, _statement: object) -> None:
+        if self.error:
+            raise self.error
 
 
-def client_for(env: str, monkeypatch: pytest.MonkeyPatch) -> AsyncClient:
+def client_for(
+    env: str, monkeypatch: pytest.MonkeyPatch, session: FakeSession | None = None
+) -> AsyncClient:
     monkeypatch.setenv("APP_ENV", env)
     monkeypatch.setenv("CORS_ORIGINS", ALLOWED)
     get_settings.cache_clear()
-    return AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test")
+    app = create_app()
+    fake = session or FakeSession()
+
+    async def fake_session() -> AsyncIterator[FakeSession]:
+        yield fake
+
+    app.dependency_overrides[get_session] = fake_session
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
-async def test_health_returns_status_env_version(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_health_returns_status_db_env_version(monkeypatch: pytest.MonkeyPatch) -> None:
     async with client_for("home", monkeypatch) as client:
         response = await client.get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "env": "home", "version": __version__}
+    assert response.json() == {
+        "status": "ok",
+        "db": "ok",
+        "env": "home",
+        "version": __version__,
+    }
+
+
+async def test_health_returns_503_without_leaking_when_db_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = FakeSession(ConnectionRefusedError("secret-host:5432"))
+    async with client_for("home", monkeypatch, session) as client:
+        response = await client.get("/health")
+    assert response.status_code == 503
+    assert response.json() == {
+        "status": "degraded",
+        "db": "error",
+        "env": "home",
+        "version": __version__,
+    }
+    assert "secret-host" not in response.text
+
+
+async def test_health_returns_503_when_db_hangs(monkeypatch: pytest.MonkeyPatch) -> None:
+    class HangingSession(FakeSession):
+        async def execute(self, _statement: object) -> None:
+            await asyncio.sleep(60)
+
+    monkeypatch.setattr("app.services.health.DB_CHECK_TIMEOUT_SECONDS", 0.05)
+    async with client_for("home", monkeypatch, HangingSession()) as client:
+        response = await client.get("/health")
+    assert response.status_code == 503
+    assert response.json()["db"] == "error"
 
 
 async def test_docs_hidden_outside_local(monkeypatch: pytest.MonkeyPatch) -> None:
