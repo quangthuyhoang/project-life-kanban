@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.config import get_settings
@@ -26,11 +27,22 @@ def is_local_db_reachable() -> bool:
         return False
 
 
+def is_settings_db_local() -> bool:
+    """Return True only when the configured DB URL is the local Supabase DB.
+
+    Guards against db tests writing to a home or cloud database named in api/.env.
+    """
+    url = make_url(get_settings().supabase_db_url)
+    return url.host == DB_HOST and url.port == DB_PORT
+
+
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip tests marked `db` when local Supabase is not running."""
-    if is_local_db_reachable():
+    """Skip tests marked `db` unless local Supabase is running and is the configured DB."""
+    if is_local_db_reachable() and is_settings_db_local():
         return
-    skip = pytest.mark.skip(reason=f"local Supabase not reachable on {DB_HOST}:{DB_PORT}")
+    skip = pytest.mark.skip(
+        reason=f"local Supabase not reachable on {DB_HOST}:{DB_PORT} or not the configured DB"
+    )
     for item in items:
         if "db" in item.keywords:
             item.add_marker(skip)
