@@ -54,6 +54,9 @@ export const useAuthStore = defineStore('auth', () => {
   async function signOut(): Promise<AuthResult> {
     // scope 'local' clears the session even offline; global sign-out keeps it on network errors.
     const { error } = await supabase.auth.signOut({ scope: 'local' })
+    // The local session is cleared (SIGNED_OUT) even when the server-side revoke fails; that part
+    // is best-effort, so only report an error if the user is still signed in.
+    if (session.value === null) return OK
     return error ? { ok: false, error: error.message } : OK
   }
 

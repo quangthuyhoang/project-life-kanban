@@ -54,6 +54,27 @@ describe('auth store', () => {
     expect(arg.options.redirectTo).toMatch(/\/project-life-kanban\/auth\/callback$/)
   })
 
+  it('signOut succeeds when the local session is cleared despite a network error', async () => {
+    auth.getSession.mockResolvedValue({ data: { session: SESSION }, error: null })
+    const store = useAuthStore()
+    await store.init()
+    const listener = auth.onAuthStateChange.mock.calls[0]?.[0]
+    auth.signOut.mockImplementation(() => {
+      listener('SIGNED_OUT', null)
+      return Promise.resolve({ error: { message: 'network' } })
+    })
+    expect(await store.signOut()).toEqual({ ok: true })
+    expect(store.isSignedIn).toBe(false)
+  })
+
+  it('signOut reports the error while the session is still present', async () => {
+    auth.getSession.mockResolvedValue({ data: { session: SESSION }, error: null })
+    const store = useAuthStore()
+    await store.init()
+    auth.signOut.mockResolvedValue({ error: { message: 'boom' } })
+    expect(await store.signOut()).toEqual({ ok: false, error: 'boom' })
+  })
+
   it('signInWithEmail returns the error as a value', async () => {
     auth.signInWithOtp.mockResolvedValue({ error: { message: 'boom' } })
     expect(await useAuthStore().signInWithEmail('a@b.co')).toEqual({ ok: false, error: 'boom' })

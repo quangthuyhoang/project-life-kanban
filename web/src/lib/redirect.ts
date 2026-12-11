@@ -1,4 +1,4 @@
-// Safe handling of the post-sign-in redirect path: validation plus sessionStorage round trip.
+// Safe handling of the post-sign-in redirect path: validation plus localStorage round trip.
 const STORAGE_KEY = 'auth.redirect'
 const MAX_AGE_MS = 15 * 60 * 1000
 export const DEFAULT_REDIRECT = '/today'
