@@ -269,6 +269,8 @@ web/src/
   main.ts · router.ts · supabase.ts
   api/          client.ts (writes → FastAPI) + generated API and DB types
   stores/       auth · projects · board · today · realtime · serverStatus
+  composables/  shared stateful logic (useXxx), e.g. Realtime subscriptions
+  lib/          pure helpers: dates/timezones, position midpoints
   views/        TodayView · ProjectsView · BoardView · SettingsView
                 InviteAcceptView · ShareView · OAuthConsentView
   components/   KanbanColumn · CardItem · CardSheet (bottom sheet)
