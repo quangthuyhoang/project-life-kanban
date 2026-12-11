@@ -1,4 +1,4 @@
-// Tests for redirect validation and the sessionStorage round trip.
+// Tests for redirect validation and the localStorage round trip.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { callbackUrl, consumeRedirect, saveRedirect, toSafeRedirect } from '@/lib/redirect'
 

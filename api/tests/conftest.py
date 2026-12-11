@@ -1,6 +1,5 @@
 """Shared fixtures: a DB-free app client and local-Supabase fixtures that skip when it is down."""
 
-import os
 import socket
 from collections.abc import AsyncIterator, Iterator
 
@@ -13,8 +12,7 @@ from app.config import get_settings
 from app.db import create_engine
 from app.main import create_app
 
-# Test-only override so the skip path can be exercised without stopping Supabase.
-DB_HOST = os.environ.get("TEST_DB_HOST", "127.0.0.1")
+DB_HOST = "127.0.0.1"
 DB_PORT = 54322
 
 
@@ -33,7 +31,7 @@ def is_settings_db_local() -> bool:
     Guards against db tests writing to a home or cloud database named in api/.env.
     """
     url = make_url(get_settings().supabase_db_url)
-    return url.host == DB_HOST and url.port == DB_PORT
+    return url.host in (DB_HOST, "localhost") and url.port == DB_PORT
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:

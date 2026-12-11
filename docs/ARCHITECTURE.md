@@ -266,11 +266,12 @@ Claude adds the custom connector → discovers `/.well-known/oauth-protected-res
 
 ```
 web/src/
-  main.ts · router.ts · supabase.ts
+  main.ts · router.ts
   api/          client.ts (writes → FastAPI) + generated API and DB types
   stores/       auth · projects · board · today · realtime · serverStatus
   composables/  shared stateful logic (useXxx), e.g. Realtime subscriptions
   lib/          pure helpers: dates/timezones, position midpoints
+                + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView · SettingsView
                 InviteAcceptView · ShareView · OAuthConsentView
   components/   KanbanColumn · CardItem · CardSheet (bottom sheet)
@@ -284,7 +285,7 @@ web/src/
 
 **PWA:** installable, app shell cached, last-loaded data viewable offline (read-only).
 
-**GitHub Pages specifics:** Vite `base: '/project-life-kanban/'`. Copy `index.html` → `404.html` at build so deep links (`/invite/<token>`, `/oauth/consent`) work. Supabase auth uses the **PKCE** flow. Supabase redirect URLs: the github.io URL + `http://localhost:5173`.
+**GitHub Pages specifics:** Vite `base: '/project-life-kanban/'`. Copy `index.html` → `404.html` at build so deep links (`/invite/<token>`, `/oauth/consent`, `/auth/callback`) work. Supabase auth uses the **PKCE** flow. Auth redirect URL allowlist (patterns): `https://quangthuyhoang.github.io/project-life-kanban/**` and `http://localhost:5173/project-life-kanban/**` (local `supabase/config.toml` also lists `http://127.0.0.1:5173/project-life-kanban/**`). The post-sign-in redirect is kept in localStorage (15 min expiry, validated, cleared on read) so a magic link opened in a new tab keeps the deep link.
 
 ---
 
@@ -318,7 +319,7 @@ The worker runs **in-process** as an asyncio task. That's fine for one machine, 
 
 - Frontend ships only the Supabase **anon** key. Service-role key, GitHub App private key and webhook secret live in the home server's `.env`, which is never committed.
 - RLS on every table, tested with pgTAP (`supabase test db`) locally and in CI.
-- **Funnel exposes only the API port.** Every route requires a Supabase JWT, an OAuth token or a valid webhook signature. FastAPI `/docs` is disabled outside local dev.
+- **Funnel exposes only the API port.** Every route requires a Supabase JWT, an OAuth token or a valid webhook signature, except `/health`, the one unauthenticated route: it returns 200 `{status, db, env, version}`, or 503 with `db: "error"` when the database is unreachable. FastAPI `/docs` is disabled outside local dev.
 - GitHub webhooks: verify `X-Hub-Signature-256` over the raw body.
 - CORS allows only the github.io origin (+ localhost in dev).
 - Invite tokens: 32 random bytes, hashed at rest, expiring, revocable, use-counted.
