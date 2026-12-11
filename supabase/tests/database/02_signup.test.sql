@@ -2,7 +2,7 @@
 -- Runs in a transaction that is rolled back, so the test data never persists.
 begin;
 
-select plan(17);
+select plan(22);
 
 -- A Google-style sign-up with profile metadata ------------------------------
 
@@ -42,13 +42,12 @@ select results_eq(
 
 select results_eq(
   $$
-    select m.role::text from public.project_members m
+    select m.user_id::text, m.role::text from public.project_members m
     join public.projects p on p.id = m.project_id
     where p.created_by = '00000000-0000-0000-0000-00000000000b' and p.is_private_inbox
-      and m.user_id = '00000000-0000-0000-0000-00000000000b'
   $$,
-  $$ values ('owner') $$,
-  'the user owns their inbox'
+  $$ values ('00000000-0000-0000-0000-00000000000b', 'owner') $$,
+  'the user is the only member of their inbox, as owner'
 );
 
 select results_eq(
@@ -83,6 +82,15 @@ select is(
   (select display_name from public.profiles where id = '00000000-0000-0000-0000-00000000000d'),
   'Short Name',
   'an empty full_name falls through to name'
+);
+
+-- Phone sign-up: no email and no metadata must not block the account.
+insert into auth.users (id, phone) values ('00000000-0000-0000-0000-00000000000e', '15551234567');
+
+select is(
+  (select display_name from public.profiles where id = '00000000-0000-0000-0000-00000000000e'),
+  '',
+  'without email or metadata, display_name is empty and sign-up still succeeds'
 );
 
 -- Other templates (reused by the API in Phase 1) ----------------------------
@@ -140,6 +148,10 @@ select ok(
   not has_function_privilege('authenticated', 'public.handle_new_user()', 'execute'),
   'authenticated cannot execute handle_new_user'
 );
+select ok(
+  not has_function_privilege('authenticated', 'public.delete_private_inbox()', 'execute'),
+  'authenticated cannot execute delete_private_inbox'
+);
 
 set local role authenticated;
 
@@ -157,6 +169,28 @@ select is(
   (select count(*) from public.board_columns where project_id = '10000000-0000-0000-0000-00000000000b'),
   5::bigint,
   'the business project still has exactly five columns'
+);
+
+-- Account deletion ----------------------------------------------------------
+
+-- The inbox would otherwise block deleting the profile (projects.created_by has no on-delete action).
+select lives_ok(
+  $$ delete from auth.users where id = '00000000-0000-0000-0000-00000000000c' $$,
+  'a user with only their Life Inbox can be deleted'
+);
+
+select is(
+  (select count(*) from public.projects where created_by = '00000000-0000-0000-0000-00000000000c'),
+  0::bigint,
+  'deleting the user removes their private inbox'
+);
+
+-- User b also created the Work and Home projects above, which are not inboxes, so deleting b must still fail.
+select throws_ok(
+  $$ delete from auth.users where id = '00000000-0000-0000-0000-00000000000b' $$,
+  '23503',
+  null,
+  'a user who created non-inbox projects still cannot be deleted'
 );
 
 select * from finish();

@@ -87,8 +87,35 @@ create trigger on_auth_user_created
   for each row execute function public.handle_new_user();
 
 -- ---------------------------------------------------------------------------
--- 3. Privileges: only the trigger and the API's privileged connection call these
+-- 3. Account deletion
 -- ---------------------------------------------------------------------------
 
-revoke execute on function public.create_default_columns(uuid, text), public.handle_new_user()
-  from public, anon, authenticated;
+-- projects.created_by has no on-delete action, so the inbox created above would make every user
+-- undeletable. The private inbox is never shared, so it goes with its owner; its columns, cards and
+-- membership cascade from the project. Shared projects a user created still block deletion on purpose.
+create function public.delete_private_inbox()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.projects
+  where created_by = old.id and is_private_inbox;
+  return old;
+end;
+$$;
+
+create trigger on_profile_deleted
+  before delete on public.profiles
+  for each row execute function public.delete_private_inbox();
+
+-- ---------------------------------------------------------------------------
+-- 4. Privileges: only triggers and the API's privileged connection call these
+-- ---------------------------------------------------------------------------
+
+revoke execute on function
+  public.create_default_columns(uuid, text),
+  public.handle_new_user(),
+  public.delete_private_inbox()
+from public, anon, authenticated;
