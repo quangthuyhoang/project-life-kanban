@@ -1,9 +1,17 @@
 """Shared fixtures: a DB-free app client and local-Supabase fixtures that skip when it is down."""
 
+import json
 import socket
-from collections.abc import AsyncIterator, Iterator
+import subprocess
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -11,9 +19,17 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from app.config import get_settings
 from app.db import create_engine
 from app.main import create_app
+from app.models.profile import Profile
 
 DB_HOST = "127.0.0.1"
 DB_PORT = 54322
+
+LOCAL_API_URL = "http://127.0.0.1:54321"
+# Arbitrary HS256 secret for unit tests; unrelated to any Supabase stack.
+TEST_HS256_SECRET = "unit-test-only-hs256-secret-0123456789abcdef"
+
+TEST_ISSUER = f"{LOCAL_API_URL}/auth/v1"
+TEST_KEY_ID = "test-key"
 
 
 def is_local_db_reachable() -> bool:
@@ -80,3 +96,133 @@ async def live_client() -> AsyncIterator[AsyncClient]:
         AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
     ):
         yield client
+
+
+@dataclass(frozen=True)
+class FakeSigningKey:
+    """Mimics `jwt.PyJWK`: exposes the verification key."""
+
+    key: object
+
+
+class FakeJwkClient:
+    """Stands in for `jwt.PyJWKClient`; returns one public key or raises `error`."""
+
+    def __init__(self, public_key: object, error: Exception | None = None) -> None:
+        self.public_key = public_key
+        self.error = error
+        self.calls = 0
+
+    def get_signing_key_from_jwt(self, _token: str) -> FakeSigningKey:
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return FakeSigningKey(self.public_key)
+
+
+@pytest.fixture(scope="session")
+def ec_private_key() -> ec.EllipticCurvePrivateKey:
+    """An EC P-256 keypair standing in for Supabase's signing key."""
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+@pytest.fixture
+def jwk_client(ec_private_key: ec.EllipticCurvePrivateKey) -> FakeJwkClient:
+    """JWK client that returns the test public key."""
+    return FakeJwkClient(ec_private_key.public_key())
+
+
+type TokenMinter = Callable[..., str]
+
+
+@pytest.fixture
+def mint_token(ec_private_key: ec.EllipticCurvePrivateKey) -> TokenMinter:
+    """Mint a token; defaults are valid ES256. Override claims via kwargs, drop with None.
+
+    Pass `key` and `algorithm` to sign differently (e.g. HS256 with a shared secret).
+    """
+
+    def mint(
+        *,
+        key: object = None,
+        algorithm: str = "ES256",
+        user_id: uuid.UUID | None = None,
+        **claim_overrides: object,
+    ) -> str:
+        now = int(time.time())
+        claims: dict[str, object] = {
+            "sub": str(user_id or uuid.uuid4()),
+            "email": "user@example.test",
+            "role": "authenticated",
+            "aud": "authenticated",
+            "iss": TEST_ISSUER,
+            "iat": now,
+            "exp": now + 300,
+        }
+        claims.update(claim_overrides)
+        claims = {name: value for name, value in claims.items() if value is not None}
+        return jwt.encode(
+            claims,
+            ec_private_key if key is None else key,  # pyright: ignore[reportArgumentType]
+            algorithm=algorithm,
+            headers={"kid": TEST_KEY_ID},
+        )
+
+    return mint
+
+
+def make_profile(user_id: uuid.UUID | None = None) -> Profile:
+    """A transient Profile with fixed, recognisable fields."""
+    now = datetime.now(UTC)
+    return Profile(
+        id=user_id or uuid.uuid4(),
+        display_name="Test User",
+        avatar_url="https://example.test/a.png",
+        timezone="Europe/London",
+        created_at=now,
+        updated_at=now,
+    )
+
+
+class FakeProfileSession:
+    """Stands in for AsyncSession: `get` returns the given profile (or None)."""
+
+    def __init__(self, profile: Profile | None = None) -> None:
+        self.profile = profile
+
+    async def get(self, _model: object, _key: object) -> Profile | None:
+        return self.profile
+
+
+@dataclass(frozen=True)
+class LocalSupabaseKeys:
+    """Keys of the running local Supabase stack, read from the CLI at test time."""
+
+    publishable_key: str
+    secret_key: str
+    jwt_secret: str
+
+
+@pytest.fixture(scope="session")
+def local_supabase_keys() -> LocalSupabaseKeys:
+    """Read keys from `supabase status -o json` so none are committed; skip if unavailable.
+
+    Only db-marked tests request this, so unit tests never shell out.
+    """
+    try:
+        result = subprocess.run(
+            ["supabase", "status", "-o", "json"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        )
+        status = json.loads(result.stdout)
+        keys = LocalSupabaseKeys(
+            publishable_key=status["PUBLISHABLE_KEY"],
+            secret_key=status["SECRET_KEY"],
+            jwt_secret=status["JWT_SECRET"],
+        )
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+        pytest.skip(f"cannot read local Supabase keys from `supabase status`: {error!r}")
+    return keys
