@@ -67,6 +67,8 @@ select pg_temp.add_card('overdue', 'biz_todo', p_assigned => true, p_due => '202
 select pg_temp.add_card('event today', 'todo', p_source => 'gcal',
   p_start => pg_temp.chicago('2026-12-01 09:00'));
 select pg_temp.add_card('critical in inbox', 'inbox', p_critical => true);
+select pg_temp.add_card('event and critical', 'inbox', p_critical => true, p_source => 'gcal',
+  p_start => pg_temp.chicago('2026-12-01 08:00'));
 select pg_temp.add_card('in progress zulu', 'biz_doing', p_assigned => true);
 select pg_temp.add_card('in progress alpha', 'biz_doing', p_assigned => true);
 select pg_temp.add_card('in progress urgent', 'biz_doing', p_assigned => true, p_priority => 3::smallint);
@@ -143,6 +145,7 @@ select results_eq(
     ('pinned rank 2', array['pinned']),
     ('pinned done, assigned, past due', array['pinned']),
     ('pinned done, in progress', array['pinned']),
+    ('event and critical', array['critical', 'event']),
     ('critical in inbox', array['critical']),
     ('overdue', array['due']),
     ('event today', array['event']),
@@ -204,10 +207,17 @@ select ok(
   'the next day gets its own pin and the card that is due after midnight Chicago time'
 );
 
--- p_day = null means "today" in A's timezone; pin a card to that date and look for it.
+-- p_day = null means "today" in A's timezone. Move A to a zone whose local date always differs
+-- from the UTC date (so current_date / now()::date would be wrong), then pin a card to local today.
 reset role;
+update public.profiles
+set timezone = case when extract(hour from now() at time zone 'UTC') < 12
+                    then 'Etc/GMT+12' else 'Pacific/Kiritimati' end
+where id = '00000000-0000-0000-0000-0000000000a1';
 select pg_temp.pin('00000000-0000-0000-0000-0000000000a1',
-  (now() at time zone 'America/Chicago')::date, 'matches nothing', 1);
+  (now() at time zone (select timezone from public.profiles
+                      where id = '00000000-0000-0000-0000-0000000000a1'))::date,
+  'matches nothing', 1);
 set local role authenticated;
 select set_config('request.jwt.claims',
   json_build_object('sub', '00000000-0000-0000-0000-0000000000a1', 'role', 'authenticated')::text, true);
