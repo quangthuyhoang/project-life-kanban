@@ -30,6 +30,15 @@ The local Supabase stack runs in Docker and is configured in `supabase/config.to
 - Sign in locally: enter any email on the sign-in page, then open the magic link from the local inbox. No Google credentials are needed; Google sign-in is production only.
 - `supabase db reset` rebuilds the database from migrations plus `supabase/seed.sql`.
 
+## Run the API in Docker
+```bash
+cp api/.env.example api/.env   # for local Supabase set SUPABASE_DB_URL to ...@host.docker.internal:54322/postgres
+docker compose up -d --build api
+curl localhost:8000/health
+docker compose down
+```
+The port is bound to `127.0.0.1` only. `host.docker.internal` works on Docker Desktop; on Linux add `extra_hosts: ["host.docker.internal:host-gateway"]` or use the Session pooler URL.
+
 ## Environment variables
 Every variable is also listed in the matching `.env.example`. Never commit real values.
 

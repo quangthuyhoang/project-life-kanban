@@ -1,0 +1,9 @@
+# Runs the API container; Tailscale Funnel proxies to the localhost port (see docs/ARCHITECTURE.md §13).
+services:
+  api:
+    build: ./api
+    env_file: ./api/.env
+    ports: ["127.0.0.1:8000:8000"] # localhost only; never expose directly
+    # /health returns 503 when the DB is down, so the container shows "unhealthy" during outages.
+    # Docker does not restart unhealthy containers; this only restarts crashes and reboots.
+    restart: unless-stopped
