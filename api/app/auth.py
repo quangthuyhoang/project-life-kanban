@@ -118,8 +118,10 @@ async def _verification_key(
         # PyJWKClient fetches over blocking urllib, so keep it off the event loop.
         try:
             signing_key = await asyncio.to_thread(jwk_client.get_signing_key_from_jwt, token)
-        except (jwt.PyJWKClientError, jwt.PyJWKSetError) as error:
-            if _is_jwks_fetch_failure(error):
+        except (jwt.PyJWKClientError, jwt.PyJWKSetError, ValueError) as error:
+            # ValueError: PyJWT's JWKS fetch json.load()s a 200 non-JSON body (proxy or SPA page)
+            # outside its own error handling. Token-side parse errors are DecodeError instead.
+            if isinstance(error, ValueError) or _is_jwks_fetch_failure(error):
                 # Class name only: the message could include URLs or response fragments.
                 log.warning(
                     "JWKS unavailable (%s) at %s; rejecting requests with 503",
