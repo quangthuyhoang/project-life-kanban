@@ -43,10 +43,15 @@ class CurrentUser:
     email: str | None
 
 
+def jwks_url(settings: Settings) -> str:
+    """Where Supabase publishes its token signing keys."""
+    return f"{settings.supabase_url}/auth/v1/.well-known/jwks.json"
+
+
 def create_jwk_client(settings: Settings) -> jwt.PyJWKClient:
     """Build the JWKS client once per app (it caches keys and does blocking I/O)."""
     return jwt.PyJWKClient(
-        f"{settings.supabase_url}/auth/v1/.well-known/jwks.json",
+        jwks_url(settings),
         cache_keys=True,
         lifespan=JWKS_CACHE_SECONDS,
         timeout=JWKS_FETCH_TIMEOUT_SECONDS,
@@ -59,6 +64,35 @@ class AuthError(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class AuthUnavailable(Exception):
+    """The server cannot verify tokens right now (e.g. JWKS unreachable); not the caller's fault."""
+
+
+# PyJWKClient raises PyJWKClientError with this text when the JWKS is fine but lacks the kid.
+UNKNOWN_KID_MESSAGE_PREFIX = "Unable to find a signing key that matches"
+
+
+def _is_jwks_fetch_failure(error: jwt.PyJWTError) -> bool:
+    """True for JWKS fetch/parse failures; False for an unknown kid (a bad token)."""
+    if isinstance(error, jwt.PyJWKClientConnectionError | jwt.PyJWKSetError):
+        return True
+    return isinstance(error, jwt.PyJWKClientError) and not str(error).startswith(
+        UNKNOWN_KID_MESSAGE_PREFIX
+    )
+
+
+def _unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="authentication temporarily unavailable",
+    )
+
+
+def expected_issuer(settings: Settings) -> str:
+    """The `iss` claim every valid token carries."""
+    return f"{settings.supabase_url}/auth/v1"
 
 
 def _unauthorized() -> HTTPException:
@@ -82,7 +116,18 @@ async def _verification_key(
     if algorithm in ASYMMETRIC_ALGORITHMS:
         jwk_client: SigningKeyProvider = request.app.state.jwk_client
         # PyJWKClient fetches over blocking urllib, so keep it off the event loop.
-        signing_key = await asyncio.to_thread(jwk_client.get_signing_key_from_jwt, token)
+        try:
+            signing_key = await asyncio.to_thread(jwk_client.get_signing_key_from_jwt, token)
+        except (jwt.PyJWKClientError, jwt.PyJWKSetError) as error:
+            if _is_jwks_fetch_failure(error):
+                # Class name only: the message could include URLs or response fragments.
+                log.warning(
+                    "JWKS unavailable (%s) at %s; rejecting requests with 503",
+                    type(error).__name__,
+                    jwks_url(settings),
+                )
+                raise AuthUnavailable from error
+            raise
         return signing_key.key
     if algorithm == HMAC_ALGORITHM and settings.supabase_jwt_secret:
         return settings.supabase_jwt_secret
@@ -100,7 +145,7 @@ async def _verify(request: Request, settings: Settings) -> CurrentUser:
         key,  # pyright: ignore[reportArgumentType] # PyJWT's key union is private
         algorithms=[algorithm],
         audience=settings.jwt_audience,
-        issuer=f"{settings.supabase_url}/auth/v1",
+        issuer=expected_issuer(settings),
         leeway=CLOCK_SKEW_LEEWAY_SECONDS,
         options={"require": ["exp", "sub", "aud", "iss"]},
     )
@@ -113,11 +158,22 @@ async def _verify(request: Request, settings: Settings) -> CurrentUser:
 async def get_current_user(
     request: Request, settings: Annotated[Settings, Depends(get_settings)]
 ) -> CurrentUser:
-    """Verify the bearer token and return the caller; every failure is a plain 401."""
+    """Verify the bearer token and return the caller.
+
+    Bad or missing tokens are 401; an unreachable JWKS is 503 so clients don't sign out.
+    """
     try:
         return await _verify(request, settings)
+    except AuthUnavailable:
+        raise _unavailable() from None
     except AuthError as error:
         log.debug("auth rejected: %s", error.reason)
+    except jwt.InvalidIssuerError:
+        # Usually SUPABASE_URL does not match the project that issued the token.
+        log.warning(
+            "auth rejected: token issuer does not match expected issuer %s; check SUPABASE_URL",
+            expected_issuer(settings),
+        )
     except (jwt.PyJWTError, ValueError, TypeError) as error:
         # Only the exception class: messages could echo token fragments.
         log.debug("auth rejected: %s", type(error).__name__)

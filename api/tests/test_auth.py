@@ -113,15 +113,69 @@ async def test_token_signed_by_another_key_is_rejected(
     assert await call_me(make_client(jwk_client, monkeypatch), token) == 401
 
 
-async def test_jwks_lookup_failure_is_401_not_500(
+def capture_logs(caplog: pytest.LogCaptureFixture) -> None:
+    """Attach caplog despite create_app() resetting root logging (force=True)."""
+    logging.getLogger().addHandler(caplog.handler)
+    caplog.set_level(logging.DEBUG)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        jwt.PyJWKClientConnectionError("jwks down at secret-host"),
+        jwt.PyJWKClientError("The JWKS endpoint did not return a JSON object"),
+        jwt.PyJWKSetError("JWK Set did not contain any keys"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_jwks_fetch_failure_is_503_and_logged_without_token(
+    error: Exception,
+    jwk_client: FakeJwkClient,
+    mint_token: TokenMinter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = mint_token()
+    client = make_client(FakeJwkClient(jwk_client.public_key, error), monkeypatch)
+    capture_logs(caplog)
+    async with client:
+        response = await client.get("/api/me", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 503
+    assert response.json() == {"detail": "authentication temporarily unavailable"}
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == "app.auth"]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert type(error).__name__ in message
+    assert "/auth/v1/.well-known/jwks.json" in message
+    assert token not in caplog.text
+    assert token.split(".")[1] not in caplog.text
+    assert "secret-host" not in caplog.text
+
+
+async def test_unknown_kid_with_reachable_jwks_is_401(
     jwk_client: FakeJwkClient, mint_token: TokenMinter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for error in (
-        jwt.PyJWKClientConnectionError("jwks down at secret-host"),
-        jwt.PyJWKClientError("kid not found"),
-    ):
-        failing = FakeJwkClient(jwk_client.public_key, error)
-        assert await call_me(make_client(failing, monkeypatch), mint_token()) == 401
+    error = jwt.PyJWKClientError('Unable to find a signing key that matches: "other"')
+    failing = FakeJwkClient(jwk_client.public_key, error)
+    assert await call_me(make_client(failing, monkeypatch), mint_token()) == 401
+
+
+async def test_issuer_mismatch_is_401_with_warning_naming_expected_issuer(
+    jwk_client: FakeJwkClient,
+    mint_token: TokenMinter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = mint_token(iss="https://other-project.supabase.test/auth/v1")
+    client = make_client(jwk_client, monkeypatch)
+    capture_logs(caplog)
+    assert await call_me(client, token) == 401
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == "app.auth"]
+    assert len(warnings) == 1
+    assert "http://127.0.0.1:54321/auth/v1" in warnings[0].getMessage()
+    assert "other-project" not in caplog.text
+    assert token not in caplog.text
+    assert token.split(".")[1] not in caplog.text
 
 
 async def test_hs256_is_rejected_when_no_secret_is_configured(

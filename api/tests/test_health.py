@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -98,3 +99,25 @@ async def test_cors_preflight_origin_handling(monkeypatch: pytest.MonkeyPatch) -
         denied = await client.options("/health", headers={**headers, "Origin": "http://evil.test"})
     assert allowed.headers["access-control-allow-origin"] == ALLOWED
     assert "access-control-allow-origin" not in denied.headers
+
+
+async def test_default_cors_allows_127_0_0_1_dev_origin_with_authorization_header(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # An empty cwd has no .env, so the code defaults are what is under test.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    get_settings.cache_clear()
+    app = create_app()
+    origin = "http://127.0.0.1:5173"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.options(
+            "/api/me",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "authorization",
+            },
+        )
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin
