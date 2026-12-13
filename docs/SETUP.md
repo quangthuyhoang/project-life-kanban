@@ -48,9 +48,9 @@ Every variable is also listed in the matching `.env.example`. Never commit real 
 |---|---|---|---|
 | `APP_ENV` | `api/.env` | `local` | `local`, `home` or `prod`. `/docs` is served only when `local`. |
 | `CORS_ORIGINS` | `api/.env` | `http://localhost:5173` | Comma-separated allowed browser origins. Home: the github.io origin. |
-| `SUPABASE_URL` | `api/.env` | `http://127.0.0.1:54321` | Supabase API URL. |
+| `SUPABASE_URL` | `api/.env` | `http://127.0.0.1:54321` | Supabase API URL. Must match the token issuer host exactly (local: `127.0.0.1`, not `localhost`). |
 | `SUPABASE_DB_URL` | `api/.env` | `postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres` | Home uses the Supabase Session pooler URL with the `postgresql+asyncpg://` scheme. |
-| `SUPABASE_JWT_SECRET` | `api/.env` | *(empty)* | Optional legacy HS256 secret. |
+| `SUPABASE_JWT_SECRET` | `api/.env` | *(empty)* | Local only: the `JWT secret` from `supabase status`, used to mint HS256 test tokens. Leave empty on the home server (HS256 is then refused). Real sign-ins use ES256 via JWKS and need no secret. |
 | `JWT_AUDIENCE` | `api/.env` | `authenticated` | Expected JWT audience. |
 | `VITE_SUPABASE_URL` | `web/.env.local` | `http://127.0.0.1:54321` | Supabase API URL (local from `supabase status`; cloud project URL in production) |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | `web/.env.local` | `sb_publishable_...` | Publishable key (or legacy anon key) from `supabase status`. Safe for the browser. |

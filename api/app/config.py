@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     supabase_jwt_secret: str | None = None
     jwt_audience: str = "authenticated"
 
+    @field_validator("supabase_url")
+    @classmethod
+    def strip_trailing_slash(cls, value: str) -> str:
+        """A trailing slash would break the JWKS URL and the token issuer match."""
+        return value.rstrip("/")
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def split_origins(cls, value: Any) -> Any:

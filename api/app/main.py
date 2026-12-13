@@ -7,10 +7,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
+from app.auth import create_jwk_client
 from app.config import get_settings
 from app.db import create_engine, create_session_factory
 from app.logging_config import configure_logging
-from app.routers import health
+from app.routers import health, me
 
 
 @asynccontextmanager
@@ -20,6 +21,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine = create_engine(get_settings())
     app.state.engine = engine
     app.state.session_factory = create_session_factory(engine)
+    app.state.jwk_client = create_jwk_client(get_settings())
     # Start: MCP session manager and outbox worker (later phases).
     yield
     # Stop: MCP session manager and worker here (later phases).
@@ -49,6 +51,7 @@ def create_app() -> FastAPI:
         allow_credentials=False,
     )
     app.include_router(health.router)
+    app.include_router(me.router)
     return app
 
 
