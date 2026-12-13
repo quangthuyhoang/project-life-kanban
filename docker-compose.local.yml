@@ -1,0 +1,8 @@
+# Local-only override: points the API container at local Supabase on the host.
+# Use: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build api
+# Never use on the home server; there, plain `docker compose up` uses the cloud URL in api/.env.
+services:
+  api:
+    environment:
+      # `environment` beats `env_file`, so api/.env can keep 127.0.0.1 for `make dev-api` and pytest.
+      SUPABASE_DB_URL: postgresql+asyncpg://postgres:postgres@host.docker.internal:54322/postgres

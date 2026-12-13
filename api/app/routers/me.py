@@ -18,6 +18,9 @@ router = APIRouter(prefix="/api", tags=["me"])
     response_model=MeOut,
     responses={
         status.HTTP_401_UNAUTHORIZED: {"description": "Missing or invalid access token"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "Token signing keys unreachable; retry, do not sign out"
+        },
         status.HTTP_404_NOT_FOUND: {"description": "Authenticated user has no profile"},
     },
 )

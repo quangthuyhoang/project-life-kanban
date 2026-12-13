@@ -5,10 +5,14 @@ import hashlib
 import hmac
 import json
 import logging
+import threading
 import time
 import uuid
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import jwt
+import jwt.algorithms
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -27,7 +31,9 @@ from tests.conftest import (
 
 
 def make_client(
-    jwk_client: FakeJwkClient, monkeypatch: pytest.MonkeyPatch, secret: str | None = None
+    jwk_client: FakeJwkClient | jwt.PyJWKClient,
+    monkeypatch: pytest.MonkeyPatch,
+    secret: str | None = None,
 ) -> AsyncClient:
     if secret:
         monkeypatch.setenv("SUPABASE_JWT_SECRET", secret)
@@ -113,15 +119,143 @@ async def test_token_signed_by_another_key_is_rejected(
     assert await call_me(make_client(jwk_client, monkeypatch), token) == 401
 
 
-async def test_jwks_lookup_failure_is_401_not_500(
+def capture_logs(caplog: pytest.LogCaptureFixture) -> None:
+    """Attach caplog despite create_app() resetting root logging (force=True)."""
+    logging.getLogger().addHandler(caplog.handler)
+    caplog.set_level(logging.DEBUG)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        jwt.PyJWKClientConnectionError("jwks down at secret-host"),
+        jwt.PyJWKClientError("The JWKS endpoint did not return a JSON object"),
+        jwt.PyJWKSetError("JWK Set did not contain any keys"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+async def test_jwks_fetch_failure_is_503_and_logged_without_token(
+    error: Exception,
+    jwk_client: FakeJwkClient,
+    mint_token: TokenMinter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = mint_token()
+    client = make_client(FakeJwkClient(jwk_client.public_key, error), monkeypatch)
+    capture_logs(caplog)
+    async with client:
+        response = await client.get("/api/me", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 503
+    assert response.json() == {"detail": "authentication temporarily unavailable"}
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == "app.auth"]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert type(error).__name__ in message
+    assert "/auth/v1/.well-known/jwks.json" in message
+    assert token not in caplog.text
+    assert token.split(".")[1] not in caplog.text
+    assert "secret-host" not in caplog.text
+
+
+async def test_unknown_kid_with_reachable_jwks_is_401(
     jwk_client: FakeJwkClient, mint_token: TokenMinter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for error in (
-        jwt.PyJWKClientConnectionError("jwks down at secret-host"),
-        jwt.PyJWKClientError("kid not found"),
-    ):
-        failing = FakeJwkClient(jwk_client.public_key, error)
-        assert await call_me(make_client(failing, monkeypatch), mint_token()) == 401
+    error = jwt.PyJWKClientError('Unable to find a signing key that matches: "other"')
+    failing = FakeJwkClient(jwk_client.public_key, error)
+    assert await call_me(make_client(failing, monkeypatch), mint_token()) == 401
+
+
+async def test_issuer_mismatch_is_401_with_warning_naming_expected_issuer(
+    jwk_client: FakeJwkClient,
+    mint_token: TokenMinter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    token = mint_token(iss="https://other-project.supabase.test/auth/v1")
+    client = make_client(jwk_client, monkeypatch)
+    capture_logs(caplog)
+    assert await call_me(client, token) == 401
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == "app.auth"]
+    assert len(warnings) == 1
+    assert "http://127.0.0.1:54321/auth/v1" in warnings[0].getMessage()
+    assert "other-project" not in caplog.text
+    assert token not in caplog.text
+    assert token.split(".")[1] not in caplog.text
+
+
+class JwksServer:
+    """A tiny local HTTP server whose JWKS response body is set per test."""
+
+    def __init__(self) -> None:
+        self.body = b"{}"
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(owner.body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/jwks.json"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def jwks_server() -> Iterator[JwksServer]:
+    server = JwksServer()
+    yield server
+    server.server.shutdown()
+    server.server.server_close()
+
+
+def real_client(jwks_server: JwksServer, monkeypatch: pytest.MonkeyPatch) -> AsyncClient:
+    """App wired to the real `jwt.PyJWKClient` pointed at the local JWKS server."""
+    return make_client(jwt.PyJWKClient(jwks_server.url, timeout=2), monkeypatch)
+
+
+@pytest.mark.parametrize("body", [b"<html>maintenance</html>", b"\xff\xfe not utf-8"])
+async def test_non_json_jwks_response_is_503_and_logged(
+    body: bytes,
+    jwks_server: JwksServer,
+    mint_token: TokenMinter,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    jwks_server.body = body
+    client = real_client(jwks_server, monkeypatch)
+    capture_logs(caplog)
+    async with client:
+        response = await client.get("/api/me", headers={"Authorization": f"Bearer {mint_token()}"})
+    assert response.status_code == 503
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == "app.auth"]
+    assert len(warnings) == 1
+    assert "Error" in warnings[0].getMessage()
+    assert "/auth/v1/.well-known/jwks.json" in warnings[0].getMessage()
+
+
+async def test_real_client_unknown_kid_or_no_kid_is_401(
+    ec_private_key: ec.EllipticCurvePrivateKey,
+    jwks_server: JwksServer,
+    mint_token: TokenMinter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guards the unknown-kid message match against PyJWT rewording it."""
+    jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(ec_private_key.public_key()))
+    jwks_server.body = json.dumps(
+        {"keys": [{**jwk, "kid": "some-other-key", "use": "sig"}]}
+    ).encode()
+    no_kid_token = jwt.encode(
+        jwt.decode(mint_token(), options={"verify_signature": False}),
+        ec_private_key,  # pyright: ignore[reportArgumentType]
+        algorithm="ES256",
+    )
+    for token in (mint_token(), no_kid_token):
+        assert await call_me(real_client(jwks_server, monkeypatch), token) == 401
 
 
 async def test_hs256_is_rejected_when_no_secret_is_configured(

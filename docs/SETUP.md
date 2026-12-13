@@ -32,12 +32,14 @@ The local Supabase stack runs in Docker and is configured in `supabase/config.to
 
 ## Run the API in Docker
 ```bash
-cp api/.env.example api/.env   # for local Supabase set SUPABASE_DB_URL to ...@host.docker.internal:54322/postgres
-docker compose up -d --build api
+cp api/.env.example api/.env   # leave SUPABASE_DB_URL at 127.0.0.1: `make dev-api` and pytest read the same file
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build api
 curl localhost:8000/health
-docker compose down
+docker compose -f docker-compose.yml -f docker-compose.local.yml down
 ```
-The port is bound to `127.0.0.1` only. `host.docker.internal` works on Docker Desktop; on Linux add `extra_hosts: ["host.docker.internal:host-gateway"]` or use the Session pooler URL.
+Locally, `docker-compose.local.yml` overrides `SUPABASE_DB_URL` with `host.docker.internal:54322` for the container only. On the home server use plain `docker compose up -d --build` with the cloud URLs in `api/.env`.
+
+The port is bound to `127.0.0.1` only. `host.docker.internal` works on Docker Desktop; on Linux add `extra_hosts: ["host.docker.internal:host-gateway"]` to the override or use the Session pooler URL.
 
 Against *local* Supabase the container covers `/health` only: inside it `SUPABASE_URL=http://127.0.0.1:54321` points at the container itself, and changing it to `host.docker.internal` would break the JWT issuer check (local tokens carry `iss=http://127.0.0.1:54321/auth/v1`). Use `make dev-api` to test authenticated endpoints locally. On the home server both URLs are the cloud Supabase URLs, so Docker works fully there.
 
@@ -47,7 +49,7 @@ Every variable is also listed in the matching `.env.example`. Never commit real 
 | Variable | Where | Example | Notes |
 |---|---|---|---|
 | `APP_ENV` | `api/.env` | `local` | `local`, `home` or `prod`. `/docs` is served only when `local`. |
-| `CORS_ORIGINS` | `api/.env` | `http://localhost:5173` | Comma-separated allowed browser origins. Home: the github.io origin. |
+| `CORS_ORIGINS` | `api/.env` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins. Home: the github.io origin. |
 | `SUPABASE_URL` | `api/.env` | `http://127.0.0.1:54321` | Supabase API URL. Must match the token issuer host exactly (local: `127.0.0.1`, not `localhost`). |
 | `SUPABASE_DB_URL` | `api/.env` | `postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres` | Home uses the Supabase Session pooler URL with the `postgresql+asyncpg://` scheme. |
 | `SUPABASE_JWT_SECRET` | `api/.env` | *(empty)* | Local only: the `JWT secret` from `supabase status`, used to mint HS256 test tokens. Leave empty on the home server (HS256 is then refused). Real sign-ins use ES256 via JWKS and need no secret. |

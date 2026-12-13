@@ -14,7 +14,10 @@ class Settings(BaseSettings):
 
     app_env: Literal["local", "home", "prod"] = "local"
     # NoDecode: accept a plain comma-separated string instead of requiring JSON.
-    cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
+    cors_origins: Annotated[list[str], NoDecode] = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ]
     supabase_url: str = "http://127.0.0.1:54321"
     supabase_db_url: str = "postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres"
     supabase_jwt_secret: str | None = None

@@ -320,6 +320,7 @@ The worker runs **in-process** as an asyncio task. That's fine for one machine, 
 - Frontend ships only the Supabase **anon** key. Service-role key, GitHub App private key and webhook secret live in the home server's `.env`, which is never committed.
 - RLS on every table, tested with pgTAP (`supabase test db`) locally and in CI.
 - **Funnel exposes only the API port.** Every route requires a Supabase JWT, an OAuth token or a valid webhook signature, except `/health`, the one unauthenticated route: it returns 200 `{status, db, env, version}`, or 503 with `db: "error"` when the database is unreachable. FastAPI `/docs` is disabled outside local dev.
+- Auth status codes: 401 = bad or missing token; 503 = the server cannot verify right now (JWKS unreachable). Clients must not sign out on 503. Issuer mismatches and JWKS failures are logged at WARNING (never the token); startup warns when a non-local env points at a loopback `SUPABASE_URL`.
 - GitHub webhooks: verify `X-Hub-Signature-256` over the raw body.
 - CORS allows only the github.io origin (+ localhost in dev).
 - Invite tokens: 32 random bytes, hashed at rest, expiring, revocable, use-counted.

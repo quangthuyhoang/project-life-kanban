@@ -1,22 +1,41 @@
 """FastAPI application factory: lifespan, CORS and router wiring."""
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app import __version__
 from app.auth import create_jwk_client
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db import create_engine, create_session_factory
 from app.logging_config import configure_logging
 from app.routers import health, me
+
+log = logging.getLogger(__name__)
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def warn_if_loopback_supabase(settings: Settings) -> None:
+    """Warn when a deployed app points at local Supabase: cloud tokens would be rejected."""
+    host = urlparse(settings.supabase_url).hostname
+    if settings.app_env != "local" and host in LOOPBACK_HOSTS:
+        log.warning(
+            "APP_ENV=%s but SUPABASE_URL host is %s; tokens from the cloud project "
+            "will be rejected (issuer mismatch)",
+            settings.app_env,
+            host,
+        )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Start and stop long-lived resources."""
+    warn_if_loopback_supabase(get_settings())
     # The engine connects lazily, so the app starts even when the database is down.
     engine = create_engine(get_settings())
     app.state.engine = engine
