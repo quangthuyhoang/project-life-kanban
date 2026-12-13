@@ -39,6 +39,8 @@ docker compose down
 ```
 The port is bound to `127.0.0.1` only. `host.docker.internal` works on Docker Desktop; on Linux add `extra_hosts: ["host.docker.internal:host-gateway"]` or use the Session pooler URL.
 
+Against *local* Supabase the container covers `/health` only: inside it `SUPABASE_URL=http://127.0.0.1:54321` points at the container itself, and changing it to `host.docker.internal` would break the JWT issuer check (local tokens carry `iss=http://127.0.0.1:54321/auth/v1`). Use `make dev-api` to test authenticated endpoints locally. On the home server both URLs are the cloud Supabase URLs, so Docker works fully there.
+
 ## Environment variables
 Every variable is also listed in the matching `.env.example`. Never commit real values.
 
