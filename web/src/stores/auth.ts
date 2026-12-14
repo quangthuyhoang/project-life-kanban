@@ -4,6 +4,7 @@ import { defineStore } from 'pinia'
 import { isAuthRetryableFetchError, type Session } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { callbackUrl } from '@/lib/redirect'
+import { readStoredSession } from '@/lib/storedSession'
 
 /** Result of an auth action; views show `error` instead of catching exceptions. */
 export type AuthResult = { readonly ok: true } | { readonly ok: false; readonly error: string }
@@ -22,15 +23,25 @@ export const useAuthStore = defineStore('auth', () => {
   const user = computed(() => session.value?.user ?? null)
   const isSignedIn = computed(() => session.value !== null)
 
+  /**
+   * With an expired access token and no network, getSession() returns a retryable error even
+   * though supabase-js keeps the stored session. Keep the user signed in (the app opens offline);
+   * any other error is a definitive auth failure, so they are signed out.
+   */
+  function sessionAfterError(error: unknown): Session | null {
+    return isAuthRetryableFetchError(error) ? readStoredSession() : null
+  }
+
   let initPromise: Promise<void> | null = null
 
   async function start(): Promise<void> {
-    // Registered once; supabase-js emits INITIAL_SESSION, SIGNED_IN, TOKEN_REFRESHED, SIGNED_OUT.
-    supabase.auth.onAuthStateChange((_event, next) => {
-      session.value = next
+    // Registered once; supabase-js emits SIGNED_IN, TOKEN_REFRESHED, SIGNED_OUT. INITIAL_SESSION
+    // is skipped: it is null when the offline refresh fails, and getSession() below sets the start state.
+    supabase.auth.onAuthStateChange((event, next) => {
+      if (event !== 'INITIAL_SESSION') session.value = next
     })
     const { data, error } = await supabase.auth.getSession()
-    session.value = error ? null : data.session
+    session.value = error ? sessionAfterError(error) : data.session
     ready.value = true
   }
 

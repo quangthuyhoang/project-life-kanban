@@ -4,10 +4,51 @@ import { fileURLToPath, URL } from 'node:url'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
+import { VitePWA } from 'vite-plugin-pwa'
+
+const BASE = '/project-life-kanban/'
+// Manifest colours cannot read CSS tokens: keep in sync with --color-accent in styles.css.
+const THEME_COLOR = '#1d4ed8'
+const BACKGROUND_COLOR = '#ffffff'
 
 export default defineConfig({
-  base: '/project-life-kanban/',
-  plugins: [vue(), tailwindcss()],
+  base: BASE,
+  plugins: [
+    vue(),
+    tailwindcss(),
+    VitePWA({
+      // The user decides when to reload into a new version (see UpdatePrompt.vue).
+      registerType: 'prompt',
+      includeAssets: ['favicon.ico', 'apple-touch-icon-180x180.png', 'logo.svg'],
+      manifest: {
+        name: 'Life Kanban',
+        short_name: 'Kanban',
+        start_url: BASE,
+        scope: BASE,
+        display: 'standalone',
+        theme_color: THEME_COLOR,
+        background_color: BACKGROUND_COLOR,
+        icons: [
+          { src: 'pwa-64x64.png', sizes: '64x64', type: 'image/png' },
+          { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+          { src: 'pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          {
+            src: 'maskable-icon-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      },
+      // App shell only. No runtimeCaching on purpose: Supabase and API responses are
+      // authenticated and must never be stored in the service worker cache.
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,woff2}'],
+        navigateFallback: 'index.html',
+        cleanupOutdatedCaches: true,
+      },
+    }),
+  ],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },

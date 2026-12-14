@@ -47,6 +47,11 @@ The port is bound to `127.0.0.1` only. `host.docker.internal` works on Docker De
 
 Against *local* Supabase the container covers `/health` only: inside it `SUPABASE_URL=http://127.0.0.1:54321` points at the container itself, and changing it to `host.docker.internal` would break the JWT issuer check (local tokens carry `iss=http://127.0.0.1:54321/auth/v1`). Use `make dev-api` to test authenticated endpoints locally. On the home server both URLs are the cloud Supabase URLs, so Docker works fully there.
 
+## PWA icons and install check
+The icons in `web/public/` (`pwa-*.png`, `maskable-icon-512x512.png`, `apple-touch-icon-180x180.png`, `favicon.ico`) are generated from `web/public/logo.svg` and committed; CI does not regenerate them. After editing the logo, run `cd web && npm run generate-pwa-assets` and commit the result. Colours live in `web/vite.config.ts` (manifest) and `web/index.html` (`theme-color`); keep them in sync with `--color-accent` in `web/src/styles.css`.
+
+The service worker caches only the app shell (no API or Supabase responses) and is not active under `npm run dev`. To test it: `cd web && npm run build && npm run preview`, then open http://localhost:4173/project-life-kanban/ and use DevTools > Application (Manifest, Service Workers).
+
 ## Environment variables
 Every variable is also listed in the matching `.env.example`. Never commit real values.
 

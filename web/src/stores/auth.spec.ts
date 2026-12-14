@@ -17,9 +17,16 @@ import { useAuthStore } from '@/stores/auth'
 import { createAppRouter } from '@/router'
 
 const SESSION = { access_token: 'tok', user: { id: 'u1' } }
+const NETWORK_ERROR = {
+  __isAuthError: true,
+  name: 'AuthRetryableFetchError',
+  status: 0,
+  message: 'x',
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   vi.stubEnv('BASE_URL', '/project-life-kanban/')
   setActivePinia(createPinia())
   auth.getSession.mockResolvedValue({ data: { session: null }, error: null })
@@ -44,6 +51,42 @@ describe('auth store', () => {
     await store.init()
     expect(store.isSignedIn).toBe(true)
     expect(store.user?.id).toBe('u1')
+  })
+
+  it('keeps the stored session when the refresh fails with a network error', async () => {
+    localStorage.setItem('life-kanban-auth', JSON.stringify({ ...SESSION, refresh_token: 'r' }))
+    auth.getSession.mockResolvedValue({ data: { session: null }, error: NETWORK_ERROR })
+    const store = useAuthStore()
+    await store.init()
+    expect(store.isSignedIn).toBe(true)
+    expect(store.user?.id).toBe('u1')
+  })
+
+  it('is not signed out by the null INITIAL_SESSION event emitted after a failed refresh', async () => {
+    localStorage.setItem('life-kanban-auth', JSON.stringify({ ...SESSION, refresh_token: 'r' }))
+    auth.getSession.mockResolvedValue({ data: { session: null }, error: NETWORK_ERROR })
+    const store = useAuthStore()
+    await store.init()
+    auth.onAuthStateChange.mock.calls[0]?.[0]('INITIAL_SESSION', null)
+    expect(store.isSignedIn).toBe(true)
+  })
+
+  it('is signed out when a network error has no stored session', async () => {
+    auth.getSession.mockResolvedValue({ data: { session: null }, error: NETWORK_ERROR })
+    const store = useAuthStore()
+    await store.init()
+    expect(store.isSignedIn).toBe(false)
+  })
+
+  it('is signed out when getSession fails with a definitive auth error', async () => {
+    localStorage.setItem('life-kanban-auth', JSON.stringify({ ...SESSION, refresh_token: 'r' }))
+    auth.getSession.mockResolvedValue({
+      data: { session: null },
+      error: { __isAuthError: true, name: 'AuthApiError', status: 400, message: 'bad' },
+    })
+    const store = useAuthStore()
+    await store.init()
+    expect(store.isSignedIn).toBe(false)
   })
 
   it('getAccessToken reads the current session, not a cached value', async () => {

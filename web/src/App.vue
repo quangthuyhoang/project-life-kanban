@@ -1,9 +1,11 @@
 <script setup lang="ts">
-// Root component: wraps signed-in screens in the app shell and runs server-status polling.
+// Root component: wraps signed-in screens in the app shell, runs server-status polling and
+// shows the PWA update prompt on every route.
 import { computed } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import AppShell from '@/components/AppShell.vue'
+import UpdatePrompt from '@/components/UpdatePrompt.vue'
 import { useServerStatusPolling } from '@/composables/useServerStatusPolling'
 import { useSignOut } from '@/composables/useSignOut'
 import { useMeStore } from '@/stores/me'
@@ -49,4 +51,5 @@ function retry(): void {
   <main v-else class="min-h-dvh p-4">
     <RouterView />
   </main>
+  <UpdatePrompt />
 </template>

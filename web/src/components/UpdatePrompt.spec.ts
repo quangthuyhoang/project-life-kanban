@@ -1,0 +1,54 @@
+// Tests for the update toast: what the user sees and that Reload triggers the SW update.
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
+import { mount } from '@vue/test-utils'
+
+const sw = vi.hoisted(() => ({ updateServiceWorker: vi.fn() }))
+const needRefresh = ref(false)
+const offlineReady = ref(false)
+vi.mock('virtual:pwa-register/vue', () => ({
+  useRegisterSW: () => ({
+    needRefresh,
+    offlineReady,
+    updateServiceWorker: sw.updateServiceWorker,
+  }),
+}))
+
+import UpdatePrompt from '@/components/UpdatePrompt.vue'
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  needRefresh.value = false
+  offlineReady.value = false
+  sw.updateServiceWorker.mockResolvedValue(undefined)
+})
+
+describe('UpdatePrompt', () => {
+  it('shows nothing when there is no update', () => {
+    const wrapper = mount(UpdatePrompt)
+    expect(wrapper.text()).toBe('')
+  })
+
+  it('offers a reload when a new version is available', async () => {
+    needRefresh.value = true
+    const wrapper = mount(UpdatePrompt)
+    expect(wrapper.text()).toContain('New version available')
+    await wrapper.get('button:not([aria-label])').trigger('click')
+    expect(sw.updateServiceWorker).toHaveBeenCalledWith(true)
+  })
+
+  it('dismisses the prompt without reloading', async () => {
+    needRefresh.value = true
+    const wrapper = mount(UpdatePrompt)
+    await wrapper.get('button[aria-label="Dismiss"]').trigger('click')
+    expect(wrapper.text()).toBe('')
+    expect(sw.updateServiceWorker).not.toHaveBeenCalled()
+  })
+
+  it('tells the user when the app is ready to work offline, without a reload button', () => {
+    offlineReady.value = true
+    const wrapper = mount(UpdatePrompt)
+    expect(wrapper.text()).toContain('Ready to work offline')
+    expect(wrapper.text()).not.toContain('Reload')
+  })
+})
