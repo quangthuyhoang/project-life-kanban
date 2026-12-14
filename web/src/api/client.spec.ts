@@ -16,7 +16,7 @@ vi.mock('@/lib/supabase', () => ({ supabase: { auth } }))
 vi.mock('@/config', () => ({ config: { apiBaseUrl: 'http://api.test/' } }))
 vi.mock('@/router', () => ({ router: routerMock }))
 
-import { ApiError, getHealth, getMe } from '@/api/client'
+import { ApiError, apiFetch, getHealth, getMe } from '@/api/client'
 import { useServerStatusStore } from '@/stores/serverStatus'
 
 const ME = { id: 'u1', email: 'a@b.co', display_name: 'Ann', avatar_url: null, timezone: 'UTC' }
@@ -117,6 +117,40 @@ describe('getMe', () => {
   it('rejects a response that is not a profile', async () => {
     fetchMock.mockResolvedValue(json(200, { nope: true }))
     await expect(getMe()).rejects.toBeInstanceOf(ApiError)
+  })
+})
+
+describe('apiFetch', () => {
+  const identity = (value: unknown): unknown => value
+
+  it('sends the bearer header from the live session', async () => {
+    fetchMock.mockResolvedValue(json(200, { ok: true }))
+    expect(await apiFetch('/api/x', { method: 'GET' }, identity)).toEqual({ ok: true })
+    expect(tokenOf(0)).toBe('Bearer live')
+  })
+
+  it('sets Content-Type and the body on a POST with JSON', async () => {
+    fetchMock.mockResolvedValue(json(200, {}))
+    await apiFetch('/api/x', { method: 'POST', body: JSON.stringify({ a: 1 }) }, identity)
+    const init = fetchMock.mock.calls[0]?.[1]
+    expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json')
+    expect(init?.body).toBe('{"a":1}')
+    expect(init?.method).toBe('POST')
+  })
+
+  it("carries FastAPI's detail on an error such as 409", async () => {
+    fetchMock.mockResolvedValue(json(409, { detail: { code: 'version_conflict' } }))
+    await expect(apiFetch('/api/x', { method: 'PATCH' }, identity)).rejects.toMatchObject({
+      status: 409,
+      detail: { code: 'version_conflict' },
+    })
+  })
+
+  it('returns on 204 without parsing a body', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+    const parse = vi.fn((value: unknown) => value)
+    expect(await apiFetch('/api/x', { method: 'DELETE' }, parse)).toBeUndefined()
+    expect(parse).toHaveBeenCalledWith(undefined)
   })
 })
 

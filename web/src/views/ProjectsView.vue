@@ -22,7 +22,9 @@ const greeting = computed(() => {
     meState.value.status === 'ready' ? meState.value.data.display_name : user.value?.email
   return name ? `Hi, ${name}` : 'Hi'
 })
-const isReadOnly = computed(() => serverStatus.value === 'offline')
+const isReadOnly = computed(
+  () => serverStatus.value === 'offline' || serverStatus.value === 'degraded',
+)
 
 onMounted(() => {
   projects.load().catch(() => undefined)
@@ -34,7 +36,7 @@ onMounted(() => {
   <h1 class="text-2xl font-semibold">Projects</h1>
   <p class="mt-1 text-neutral-700 dark:text-neutral-300">{{ greeting }}</p>
   <p v-if="isReadOnly" class="mt-1 text-sm text-neutral-700 dark:text-neutral-300">
-    Read-only while offline.
+    Changes paused: the server is unreachable.
   </p>
 
   <div class="mt-4">

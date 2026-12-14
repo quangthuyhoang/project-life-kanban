@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Avatar button with an accessible menu: Settings and Sign out. Esc closes and returns focus.
-import { nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
 import { RouterLink } from 'vue-router'
 
 const props = defineProps<{ label: string; avatarUrl: string | null }>()
@@ -11,7 +11,7 @@ const root = useTemplateRef<HTMLElement>('root')
 const trigger = useTemplateRef<HTMLButtonElement>('trigger')
 const menu = useTemplateRef<HTMLElement>('menu')
 
-const initial = (props.label.trim()[0] ?? '?').toUpperCase()
+const initial = computed(() => (props.label.trim()[0] ?? '?').toUpperCase())
 
 function items(): HTMLElement[] {
   return Array.from(menu.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])

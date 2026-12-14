@@ -9,7 +9,7 @@ import { useServerStatusStore } from '@/stores/serverStatus'
 
 const me = useMeStore()
 const { state } = storeToRefs(me)
-const { status } = storeToRefs(useServerStatusStore())
+const { status, lastCheckedAt } = storeToRefs(useServerStatusStore())
 const { signOut, errorMessage } = useSignOut()
 
 const STATUS_LABEL = {
@@ -48,14 +48,28 @@ onMounted(() => {
         Retry
       </button>
     </div>
-    <dl v-else class="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-      <dt class="font-medium">Name</dt>
-      <dd>{{ state.data.display_name }}</dd>
-      <dt class="font-medium">Email</dt>
-      <dd>{{ state.data.email ?? 'Not available' }}</dd>
-      <dt class="font-medium">Timezone</dt>
-      <dd>{{ state.data.timezone }}</dd>
-    </dl>
+    <div v-else>
+      <img
+        v-if="state.data.avatar_url"
+        :src="state.data.avatar_url"
+        :alt="`Avatar of ${state.data.display_name}`"
+        class="mt-2 size-16 rounded-full object-cover"
+      />
+      <span
+        v-else
+        aria-hidden="true"
+        class="mt-2 flex size-16 items-center justify-center rounded-full bg-neutral-200 text-2xl font-semibold text-neutral-900 dark:bg-neutral-700 dark:text-neutral-100"
+        >{{ (state.data.display_name.trim()[0] ?? '?').toUpperCase() }}</span
+      >
+      <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+        <dt class="font-medium">Name</dt>
+        <dd>{{ state.data.display_name }}</dd>
+        <dt class="font-medium">Email</dt>
+        <dd>{{ state.data.email ?? 'Not available' }}</dd>
+        <dt class="font-medium">Timezone</dt>
+        <dd>{{ state.data.timezone }}</dd>
+      </dl>
+    </div>
   </section>
 
   <section aria-labelledby="api-heading" class="mt-6">
@@ -65,6 +79,10 @@ onMounted(() => {
       <dd class="break-all">{{ config.apiBaseUrl }}</dd>
       <dt class="font-medium">Status</dt>
       <dd>{{ statusLabel }}</dd>
+      <template v-if="lastCheckedAt">
+        <dt class="font-medium">Last checked</dt>
+        <dd>{{ lastCheckedAt.toLocaleTimeString() }}</dd>
+      </template>
     </dl>
   </section>
 

@@ -8,14 +8,20 @@ export type ServerState = ServerStatus | 'unknown'
 
 export const useServerStatusStore = defineStore('serverStatus', () => {
   const status = ref<ServerState>('unknown')
+  const lastCheckedAt = ref<Date | null>(null)
+  // Overlapping checks (poll, focus, Retry) can finish out of order; only the newest may win.
+  let latestCheck = 0
 
   function report(next: ServerStatus): void {
     status.value = next
+    lastCheckedAt.value = new Date()
   }
 
   async function check(): Promise<void> {
-    report(await getHealth())
+    const id = ++latestCheck
+    const result = await getHealth()
+    if (id === latestCheck) report(result)
   }
 
-  return { status, report, check }
+  return { status, lastCheckedAt, report, check }
 })

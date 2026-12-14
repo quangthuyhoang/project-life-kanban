@@ -7,8 +7,12 @@ const props = defineProps<{ status: ServerState }>()
 defineEmits<{ retry: [] }>()
 
 const message = computed(() => {
-  if (props.status === 'offline') return "You're offline. Showing what was last loaded (read-only)."
-  if (props.status === 'degraded') return 'The server is having trouble. Some data may be missing.'
+  if (props.status === 'offline') {
+    return 'Home server unreachable: you can view, but changes are paused.'
+  }
+  if (props.status === 'degraded') {
+    return 'The server is having trouble: you can view, but changes are paused.'
+  }
   return null
 })
 </script>

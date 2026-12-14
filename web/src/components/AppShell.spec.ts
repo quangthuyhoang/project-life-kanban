@@ -43,9 +43,21 @@ describe('AppShell', () => {
 
   it('shows the offline banner with Retry that emits retry', async () => {
     const wrapper = await mountShell('/today', 'offline')
-    expect(wrapper.get('[role="status"]').text()).toContain("You're offline")
+    expect(wrapper.get('[role="status"]').text()).toContain('Home server unreachable')
     await wrapper.get('[role="status"] button').trigger('click')
     expect(wrapper.emitted('retry')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('shows a degraded banner that says changes are paused', async () => {
+    const wrapper = await mountShell('/today', 'degraded')
+    expect(wrapper.get('[role="status"]').text()).toContain('changes are paused')
+    wrapper.unmount()
+  })
+
+  it('shows the offline banner as server-unreachable, not device-offline', async () => {
+    const wrapper = await mountShell('/today', 'offline')
+    expect(wrapper.get('[role="status"]').text()).toContain('Home server unreachable')
     wrapper.unmount()
   })
 

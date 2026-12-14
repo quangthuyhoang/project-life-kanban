@@ -30,6 +30,7 @@ vi.mock('@/api/client', () => ({
 }))
 
 import ProjectsView from '@/views/ProjectsView.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useServerStatusStore } from '@/stores/serverStatus'
 
 const INBOX = {
@@ -71,9 +72,14 @@ describe('ProjectsView', () => {
 
   it('still lists projects when /api/me fails', async () => {
     getMe.mockRejectedValue(new Error('down'))
+    auth.getSession.mockResolvedValue({
+      data: { session: { access_token: 't', user: { email: 'a@b.co' } } },
+      error: null,
+    })
+    await useAuthStore().init()
     const wrapper = await mountView()
     expect(wrapper.text()).toContain('Life Inbox')
-    expect(wrapper.text()).toContain('Hi')
+    expect(wrapper.text()).toContain('Hi, a@b.co')
   })
 
   it('shows a loading state before the query resolves', () => {
@@ -101,6 +107,6 @@ describe('ProjectsView', () => {
     const wrapper = mount(ProjectsView)
     useServerStatusStore().report('offline')
     await flushPromises()
-    expect(wrapper.text()).toContain('Read-only while offline')
+    expect(wrapper.text()).toContain('Changes paused')
   })
 })
