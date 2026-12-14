@@ -1,12 +1,18 @@
 // Auth store: Supabase session state, one-time init, and sign-in / sign-out actions.
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
-import type { Session } from '@supabase/supabase-js'
+import { isAuthRetryableFetchError, type Session } from '@supabase/supabase-js'
 import { supabase } from '@/lib/supabase'
 import { callbackUrl } from '@/lib/redirect'
 
 /** Result of an auth action; views show `error` instead of catching exceptions. */
 export type AuthResult = { readonly ok: true } | { readonly ok: false; readonly error: string }
+
+/** Outcome of a forced token refresh. */
+export type RefreshResult =
+  | { readonly status: 'ok'; readonly token: string }
+  | { readonly status: 'invalid' }
+  | { readonly status: 'network' }
 
 const OK: AuthResult = { ok: true }
 
@@ -15,7 +21,6 @@ export const useAuthStore = defineStore('auth', () => {
   const ready = ref(false)
   const user = computed(() => session.value?.user ?? null)
   const isSignedIn = computed(() => session.value !== null)
-  const accessToken = computed(() => session.value?.access_token ?? null)
 
   let initPromise: Promise<void> | null = null
 
@@ -33,6 +38,21 @@ export const useAuthStore = defineStore('auth', () => {
   function init(): Promise<void> {
     initPromise ??= start()
     return initPromise
+  }
+
+  /** Current token from supabase-js (refreshes if expired); a cached value could be stale. */
+  async function getAccessToken(): Promise<string | null> {
+    const { data, error } = await supabase.auth.getSession()
+    return error ? null : (data.session?.access_token ?? null)
+  }
+
+  /** Forces a refresh after a 401; 'network' means we could not tell, so the user stays signed in. */
+  async function refreshAccessToken(): Promise<RefreshResult> {
+    const { data, error } = await supabase.auth.refreshSession()
+    if (error)
+      return isAuthRetryableFetchError(error) ? { status: 'network' } : { status: 'invalid' }
+    const token = data.session?.access_token
+    return token ? { status: 'ok', token } : { status: 'invalid' }
   }
 
   async function signInWithGoogle(): Promise<AuthResult> {
@@ -65,7 +85,8 @@ export const useAuthStore = defineStore('auth', () => {
     user,
     ready,
     isSignedIn,
-    accessToken,
+    getAccessToken,
+    refreshAccessToken,
     init,
     signInWithGoogle,
     signInWithEmail,

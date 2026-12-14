@@ -1,7 +1,79 @@
 <script setup lang="ts">
-// Placeholder Settings screen; the app shell issue (#19) fills it in.
+// Settings screen: profile fields, API connection details and Sign out.
+import { computed, onMounted } from 'vue'
+import { storeToRefs } from 'pinia'
+import { config } from '@/config'
+import { useSignOut } from '@/composables/useSignOut'
+import { useMeStore } from '@/stores/me'
+import { useServerStatusStore } from '@/stores/serverStatus'
+
+const me = useMeStore()
+const { state } = storeToRefs(me)
+const { status } = storeToRefs(useServerStatusStore())
+const { signOut, errorMessage } = useSignOut()
+
+const STATUS_LABEL = {
+  unknown: 'Checking…',
+  online: 'Online',
+  degraded: 'Degraded',
+  offline: 'Offline',
+} as const
+const statusLabel = computed(() => STATUS_LABEL[status.value])
+
+onMounted(() => {
+  me.load().catch(() => undefined)
+})
 </script>
 
 <template>
   <h1 class="text-2xl font-semibold">Settings</h1>
+
+  <section aria-labelledby="profile-heading" class="mt-6">
+    <h2 id="profile-heading" class="text-lg font-semibold">Profile</h2>
+    <p v-if="state.status === 'loading' || state.status === 'idle'" role="status" class="mt-2">
+      Loading profile…
+    </p>
+    <div
+      v-else-if="state.status === 'error'"
+      role="alert"
+      class="mt-2 flex flex-col items-start gap-3"
+    >
+      <p>Error: {{ state.error }}</p>
+      <button
+        v-if="!state.isProfileMissing"
+        type="button"
+        class="min-h-11 rounded-lg border border-current px-4"
+        @click="me.load()"
+      >
+        Retry
+      </button>
+    </div>
+    <dl v-else class="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+      <dt class="font-medium">Name</dt>
+      <dd>{{ state.data.display_name }}</dd>
+      <dt class="font-medium">Email</dt>
+      <dd>{{ state.data.email ?? 'Not available' }}</dd>
+      <dt class="font-medium">Timezone</dt>
+      <dd>{{ state.data.timezone }}</dd>
+    </dl>
+  </section>
+
+  <section aria-labelledby="api-heading" class="mt-6">
+    <h2 id="api-heading" class="text-lg font-semibold">Connection</h2>
+    <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+      <dt class="font-medium">API</dt>
+      <dd class="break-all">{{ config.apiBaseUrl }}</dd>
+      <dt class="font-medium">Status</dt>
+      <dd>{{ statusLabel }}</dd>
+    </dl>
+  </section>
+
+  <p v-if="errorMessage" role="alert" class="mt-6">Error: {{ errorMessage }}</p>
+  <button
+    type="button"
+    class="mt-6 min-h-11 rounded-lg border border-current px-4"
+    @click="signOut"
+  >
+    Sign out
+  </button>
 </template>

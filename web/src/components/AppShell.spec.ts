@@ -1,0 +1,80 @@
+// Tests for AppShell: tabs with aria-current, offline banner, and the avatar menu behaviour.
+import { describe, expect, it } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import AppShell from '@/components/AppShell.vue'
+
+async function mountShell(path: string, status: 'online' | 'offline' | 'degraded' = 'online') {
+  const stub = { template: '<div />' }
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: ['today', 'projects', 'settings'].map((name) => ({
+      path: `/${name}`,
+      component: stub,
+    })),
+  })
+  await router.push(path)
+  return mount(AppShell, {
+    attachTo: document.body,
+    props: { userLabel: 'Ann', avatarUrl: null, serverStatus: status },
+    slots: { default: '<p>content</p>' },
+    global: { plugins: [router] },
+  })
+}
+
+describe('AppShell', () => {
+  it('renders the three tabs and marks only the active one with aria-current', async () => {
+    const wrapper = await mountShell('/projects')
+    const tabs = wrapper.get('nav[aria-label="Main"]').findAll('a')
+    expect(tabs.map((tab) => tab.text())).toEqual(['Today', 'Projects', 'Settings'])
+    expect(tabs.map((tab) => tab.attributes('aria-current'))).toEqual([
+      undefined,
+      'page',
+      undefined,
+    ])
+    wrapper.unmount()
+  })
+
+  it('renders the routed content', async () => {
+    const wrapper = await mountShell('/today')
+    expect(wrapper.text()).toContain('content')
+    wrapper.unmount()
+  })
+
+  it('shows the offline banner with Retry that emits retry', async () => {
+    const wrapper = await mountShell('/today', 'offline')
+    expect(wrapper.get('[role="status"]').text()).toContain("You're offline")
+    await wrapper.get('[role="status"] button').trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('shows no banner text when online', async () => {
+    const wrapper = await mountShell('/today')
+    expect(wrapper.get('[role="status"]').text()).toBe('')
+    wrapper.unmount()
+  })
+
+  it('opens the avatar menu, closes on Escape and returns focus to the button', async () => {
+    const wrapper = await mountShell('/today')
+    const button = wrapper.get('button[aria-haspopup="menu"]')
+    await button.trigger('click')
+    await flushPromises()
+    expect(button.attributes('aria-expanded')).toBe('true')
+    const items = wrapper.findAll('[role="menuitem"]').map((item) => item.text())
+    expect(items).toEqual(['Settings', 'Sign out'])
+    await wrapper.get('[role="menu"]').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[role="menu"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(button.element)
+    wrapper.unmount()
+  })
+
+  it('emits signOut from the menu', async () => {
+    const wrapper = await mountShell('/today')
+    await wrapper.get('button[aria-haspopup="menu"]').trigger('click')
+    const signOut = wrapper.findAll('[role="menuitem"]').find((item) => item.text() === 'Sign out')
+    await signOut?.trigger('click')
+    expect(wrapper.emitted('signOut')).toHaveLength(1)
+    wrapper.unmount()
+  })
+})

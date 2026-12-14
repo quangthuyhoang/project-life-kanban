@@ -1,10 +1,52 @@
 <script setup lang="ts">
-// Root component: minimal layout around the routed view.
-import { RouterView } from 'vue-router'
+// Root component: wraps signed-in screens in the app shell and runs server-status polling.
+import { computed } from 'vue'
+import { RouterView, useRoute } from 'vue-router'
+import { storeToRefs } from 'pinia'
+import AppShell from '@/components/AppShell.vue'
+import { useServerStatusPolling } from '@/composables/useServerStatusPolling'
+import { useSignOut } from '@/composables/useSignOut'
+import { useMeStore } from '@/stores/me'
+import { useServerStatusStore } from '@/stores/serverStatus'
+import { useAuthStore } from '@/stores/auth'
+
+const route = useRoute()
+const auth = useAuthStore()
+const me = useMeStore()
+const serverStatus = useServerStatusStore()
+const { state: meState } = storeToRefs(me)
+const { status } = storeToRefs(serverStatus)
+const { user } = storeToRefs(auth)
+const { signOut } = useSignOut()
+
+useServerStatusPolling()
+
+// Screens that need a signed-in user get the shell; sign-in and callback stay bare.
+const hasShell = computed(() => route.meta.requiresAuth === true)
+const userLabel = computed(() =>
+  meState.value.status === 'ready' ? meState.value.data.display_name : (user.value?.email ?? 'You'),
+)
+const avatarUrl = computed(() =>
+  meState.value.status === 'ready' ? meState.value.data.avatar_url : null,
+)
+
+function retry(): void {
+  serverStatus.check().catch(() => undefined)
+}
 </script>
 
 <template>
-  <main class="min-h-screen p-4">
+  <AppShell
+    v-if="hasShell"
+    :user-label="userLabel"
+    :avatar-url="avatarUrl"
+    :server-status="status"
+    @sign-out="signOut"
+    @retry="retry"
+  >
+    <RouterView />
+  </AppShell>
+  <main v-else class="min-h-dvh p-4">
     <RouterView />
   </main>
 </template>

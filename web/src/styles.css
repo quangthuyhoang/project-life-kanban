@@ -12,3 +12,11 @@
     Arial,
     sans-serif;
 }
+
+@theme {
+  /* Accent for the active tab and focus rings; both pairs meet WCAG AA on their surfaces. */
+  --color-accent: #1d4ed8;
+  --color-accent-dark: #93c5fd;
+  --color-warning-surface: #fef3c7;
+  --color-warning-surface-dark: #451a03;
+}
