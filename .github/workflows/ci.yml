@@ -9,15 +9,17 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   # Job-level `if` (not workflow-level `paths:`) so skipped jobs still report as satisfied checks.
+  # Fail-safe: if this job fails, the heavy jobs run anyway, so a filter outage never skips tests.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       web: ${{ steps.filter.outputs.web }}
       api: ${{ steps.filter.outputs.api }}
@@ -31,6 +33,7 @@ jobs:
             web:
               - 'web/**'
               - '.nvmrc'
+              - '.editorconfig'
               - '.github/workflows/ci.yml'
             api:
               - 'api/**'
@@ -39,14 +42,16 @@ jobs:
               - 'supabase/**'
               - 'api/**'
               - 'web/src/api/**'
+              - '.editorconfig'
               - 'web/package-lock.json'
               - 'scripts/gen-types.sh'
               - '.github/workflows/ci.yml'
 
   web:
     needs: changes
-    if: needs.changes.outputs.web == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: web
@@ -69,8 +74,9 @@ jobs:
 
   api:
     needs: changes
-    if: needs.changes.outputs.api == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.api == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: api
@@ -90,8 +96,9 @@ jobs:
   # Fast, DB-less freshness check of the OpenAPI-derived files.
   types-fresh:
     needs: changes
-    if: needs.changes.outputs.api == 'true' || needs.changes.outputs.web == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.api == 'true' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -117,8 +124,9 @@ jobs:
 
   db:
     needs: changes
-    if: needs.changes.outputs.db == 'true'
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.db == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       # Pinned to the CLI version that generated the committed database.types.ts.

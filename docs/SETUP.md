@@ -23,6 +23,8 @@ Before opening a PR: `make lint typecheck test`. After changing an API schema or
 
 CI (`.github/workflows/ci.yml`) runs the same commands as `make lint typecheck test`, plus a build of the web app and a check that `make types` leaves no diff. It pins Supabase CLI 3.5.0. The API job has no Supabase, so db-marked tests skip there; the `db` job runs them against the started stack with `uv run pytest -m db --require-db`, which fails instead of skipping when the database or its keys are unavailable. Use the same flag locally to confirm none skip.
 
+**[human]** Protect `main` by requiring the status checks `changes`, `web`, `api`, `types-fresh` and `db`. Heavy jobs skip on unrelated PRs (a skipped job counts as passing) and run anyway if `changes` fails.
+
 ## Local database
 The local Supabase stack runs in Docker and is configured in `supabase/config.toml`.
 
