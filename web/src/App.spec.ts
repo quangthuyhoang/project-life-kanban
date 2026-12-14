@@ -2,10 +2,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 const auth = vi.hoisted(() => ({ getSession: vi.fn(), onAuthStateChange: vi.fn() }))
 vi.mock('@/lib/supabase', () => ({ supabase: { auth } }))
+vi.mock('virtual:pwa-register/vue', () => ({
+  useRegisterSW: () => ({
+    needRefresh: ref(false),
+    offlineReady: ref(false),
+    updateServiceWorker: vi.fn(),
+  }),
+}))
 vi.mock('@/api/client', () => ({ getHealth: vi.fn().mockResolvedValue('online') }))
 
 import App from '@/App.vue'

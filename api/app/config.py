@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        # `npm run preview` (production build with the service worker).
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
     ]
     supabase_url: str = "http://127.0.0.1:54321"
     supabase_db_url: str = "postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres"
