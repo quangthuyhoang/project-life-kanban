@@ -13,16 +13,20 @@ const HEALTH_TIMEOUT_MS = 5_000
 /**
  * status 0 means the network failed; 401 means the session is unusable; 503 means retry later.
  * `detail` is FastAPI's `{"detail": ...}` payload when the error response had one.
+ * `isSessionRejected` marks a 401 that came after GoTrue confirmed the session: the API disagrees
+ * with GoTrue (server misconfiguration), so the user stays signed in.
  */
 export class ApiError extends Error {
   readonly status: number
   readonly detail: unknown
+  readonly isSessionRejected: boolean
 
-  constructor(status: number, message: string, detail?: unknown) {
+  constructor(status: number, message: string, detail?: unknown, isSessionRejected = false) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.detail = detail
+    this.isSessionRejected = isSessionRejected
   }
 }
 
@@ -51,7 +55,10 @@ async function endSession(): Promise<never> {
   throw new ApiError(401, 'Session expired')
 }
 
-/** Sends once; on 401 refreshes the session and retries exactly once, then signs out. */
+/**
+ * Sends once; on 401 refreshes the session and retries exactly once. Signs out only when the
+ * refresh itself is rejected; a 401 after a good refresh means the server rejected a valid session.
+ */
 async function sendAuthenticated(path: string, init: RequestInit): Promise<Response> {
   const auth = useAuthStore()
   const first = await send(path, await auth.getAccessToken(), init)
@@ -62,7 +69,10 @@ async function sendAuthenticated(path: string, init: RequestInit): Promise<Respo
   if (refreshed.status === 'invalid') return endSession()
 
   const second = await send(path, refreshed.token, init)
-  return second.status === 401 ? endSession() : second
+  if (second.status === 401) {
+    throw new ApiError(401, 'Server rejected the session', undefined, true)
+  }
+  return second
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -87,23 +97,34 @@ async function tracked<T>(request: () => Promise<T>): Promise<T> {
   try {
     const result = await request()
     serverStatus.report('online')
+    serverStatus.setSessionRejected(false)
     return result
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.status === 503) serverStatus.report('degraded')
+      if (error.isSessionRejected) serverStatus.setSessionRejected(true)
+      // Any other HTTP answer (404, 409, 422...) shows the API accepted our token.
+      else if (error.status !== 0 && error.status !== 401 && error.status !== 503) {
+        serverStatus.setSessionRejected(false)
+      }
       if (error.status === 0) serverStatus.report('offline')
     }
     throw error
   }
 }
 
+// One check per field of `Me`: adding or renaming a field in the API schema fails typecheck here.
+const ME_FIELD_CHECKS = {
+  id: (v) => typeof v === 'string',
+  email: (v) => v === null || typeof v === 'string',
+  display_name: (v) => typeof v === 'string',
+  avatar_url: (v) => v === null || typeof v === 'string',
+  timezone: (v) => typeof v === 'string',
+} satisfies Record<keyof Me, (value: unknown) => boolean>
+
 function isMe(value: unknown): value is Me {
   if (typeof value !== 'object' || value === null) return false
-  return (
-    typeof Reflect.get(value, 'id') === 'string' &&
-    typeof Reflect.get(value, 'display_name') === 'string' &&
-    typeof Reflect.get(value, 'timezone') === 'string'
-  )
+  return Object.entries(ME_FIELD_CHECKS).every(([key, check]) => check(Reflect.get(value, key)))
 }
 
 /**

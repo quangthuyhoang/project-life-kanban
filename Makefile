@@ -23,8 +23,8 @@ dev-api: ## Run the API with reload on :8000
 dev-web: ## Run the web dev server
 	cd web && npm run dev
 
-lint: ## Lint web (eslint) and api (ruff check + format check)
-	cd web && npm run lint
+lint: ## Lint web (eslint, prettier check) and api (ruff check + format check)
+	cd web && npm run lint && npm run format:check
 	cd api && uv run ruff check . && uv run ruff format --check .
 
 typecheck: ## Typecheck web (vue-tsc) and api (pyright)

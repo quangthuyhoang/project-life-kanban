@@ -9,7 +9,7 @@ import { useServerStatusStore } from '@/stores/serverStatus'
 
 const me = useMeStore()
 const { state } = storeToRefs(me)
-const { status, lastCheckedAt } = storeToRefs(useServerStatusStore())
+const { effectiveStatus: status, lastCheckedAt } = storeToRefs(useServerStatusStore())
 const { signOut, errorMessage } = useSignOut()
 
 const STATUS_LABEL = {
@@ -39,6 +39,9 @@ onMounted(() => {
       class="mt-2 flex flex-col items-start gap-3"
     >
       <p>Error: {{ state.error }}</p>
+      <p v-if="state.isSessionRejected">
+        The server couldn't verify your sign-in. Changes are paused.
+      </p>
       <button
         v-if="!state.isProfileMissing"
         type="button"

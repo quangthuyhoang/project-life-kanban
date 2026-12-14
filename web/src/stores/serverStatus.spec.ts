@@ -25,6 +25,36 @@ describe('serverStatus store', () => {
     expect(store.status).toBe('online')
   })
 
+  it('keeps a rejected session degraded through a /health 200 until a call succeeds', async () => {
+    getHealth.mockResolvedValue('online')
+    const store = useServerStatusStore()
+    store.setSessionRejected(true)
+    await store.check()
+    expect(store.status).toBe('online')
+    expect(store.effectiveStatus).toBe('degraded')
+    store.setSessionRejected(false)
+    expect(store.effectiveStatus).toBe('online')
+  })
+
+  it('stays degraded when the first /health finishes after the rejection', async () => {
+    let resolveHealth: (value: string) => void = () => undefined
+    getHealth.mockReturnValueOnce(new Promise((resolve) => (resolveHealth = resolve)))
+    const store = useServerStatusStore()
+    const pending = store.check()
+    store.setSessionRejected(true)
+    resolveHealth('online')
+    await pending
+    expect(store.effectiveStatus).toBe('degraded')
+  })
+
+  it('shows offline over a rejected session', () => {
+    const store = useServerStatusStore()
+    store.setSessionRejected(true)
+    store.report('offline')
+    expect(store.effectiveStatus).toBe('offline')
+    expect(store.isSessionRejected).toBe(true)
+  })
+
   it('records when the status was last updated', () => {
     const store = useServerStatusStore()
     expect(store.lastCheckedAt).toBeNull()

@@ -1,4 +1,5 @@
-// Tests for App: protected routes render inside the shell, sign-in does not.
+// Tests for App: protected routes render inside the shell, sign-in does not, and the banner Retry
+// re-runs an authenticated call while the session is rejected.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
@@ -6,6 +7,8 @@ import { ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 const auth = vi.hoisted(() => ({ getSession: vi.fn(), onAuthStateChange: vi.fn() }))
+const getMe = vi.hoisted(() => vi.fn())
+const getHealth = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/supabase', () => ({ supabase: { auth } }))
 vi.mock('virtual:pwa-register/vue', () => ({
   useRegisterSW: () => ({
@@ -14,11 +17,15 @@ vi.mock('virtual:pwa-register/vue', () => ({
     updateServiceWorker: vi.fn(),
   }),
 }))
-vi.mock('@/api/client', () => ({ getHealth: vi.fn().mockResolvedValue('online') }))
+vi.mock('@/api/client', () => ({ getHealth, getMe }))
 
 import App from '@/App.vue'
+import { useServerStatusStore } from '@/stores/serverStatus'
 
-async function mountAt(path: string): Promise<ReturnType<typeof mount>> {
+async function mountAt(path: string): Promise<{
+  wrapper: ReturnType<typeof mount>
+  pinia: ReturnType<typeof createPinia>
+}> {
   const stub = { template: '<p>page</p>' }
   const router = createRouter({
     history: createMemoryHistory(),
@@ -28,27 +35,66 @@ async function mountAt(path: string): Promise<ReturnType<typeof mount>> {
     ],
   })
   await router.push(path)
-  const wrapper = mount(App, { global: { plugins: [router, createPinia()] } })
+  const pinia = createPinia()
+  const wrapper = mount(App, { global: { plugins: [router, pinia] } })
   await flushPromises()
-  return wrapper
+  return { wrapper, pinia }
 }
 
 beforeEach(() => {
+  vi.clearAllMocks()
   auth.getSession.mockResolvedValue({ data: { session: null }, error: null })
   auth.onAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } })
+  getHealth.mockResolvedValue('online')
+  getMe.mockResolvedValue({
+    id: 'u1',
+    email: 'a@b.co',
+    display_name: 'Ann',
+    avatar_url: null,
+    timezone: 'UTC',
+  })
 })
 
 describe('App', () => {
   it('wraps protected routes in the app shell', async () => {
-    const wrapper = await mountAt('/today')
+    const { wrapper } = await mountAt('/today')
     expect(wrapper.find('nav[aria-label="Main"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
   it('renders sign-in without the app shell', async () => {
-    const wrapper = await mountAt('/sign-in')
+    const { wrapper } = await mountAt('/sign-in')
     expect(wrapper.find('nav').exists()).toBe(false)
     expect(wrapper.text()).toContain('page')
+    wrapper.unmount()
+  })
+})
+
+describe('App banner Retry', () => {
+  it('reloads the profile when the session was rejected', async () => {
+    const { wrapper, pinia } = await mountAt('/today')
+    useServerStatusStore(pinia).setSessionRejected(true)
+    await flushPromises()
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Retry')
+      ?.trigger('click')
+    await flushPromises()
+    expect(getMe).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('only checks health when the session was not rejected', async () => {
+    getHealth.mockResolvedValue('offline')
+    const { wrapper } = await mountAt('/today')
+    const callsBefore = getHealth.mock.calls.length
+    await wrapper
+      .findAll('button')
+      .find((b) => b.text() === 'Retry')
+      ?.trigger('click')
+    await flushPromises()
+    expect(getHealth.mock.calls.length).toBeGreaterThan(callsBefore)
+    expect(getMe).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })

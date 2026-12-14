@@ -107,6 +107,20 @@ describe('ProjectsView', () => {
     const wrapper = mount(ProjectsView)
     useServerStatusStore().report('offline')
     await flushPromises()
-    expect(wrapper.text()).toContain('Changes paused')
+    expect(wrapper.text()).toContain('Changes paused: the server is unreachable')
+  })
+
+  it('says the server is having trouble when degraded', async () => {
+    const wrapper = mount(ProjectsView)
+    useServerStatusStore().report('degraded')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Changes paused: the server is having trouble')
+  })
+
+  it("says the sign-in couldn't be verified when the session was rejected", async () => {
+    const wrapper = mount(ProjectsView)
+    useServerStatusStore().setSessionRejected(true)
+    await flushPromises()
+    expect(wrapper.text()).toContain("Changes paused: the server couldn't verify your sign-in")
   })
 })

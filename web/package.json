@@ -10,6 +10,7 @@
     "typecheck": "vue-tsc -b",
     "lint": "eslint .",
     "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "test": "vitest",
     "generate-pwa-assets": "pwa-assets-generator"
   },

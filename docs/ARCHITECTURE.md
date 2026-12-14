@@ -92,7 +92,7 @@ flowchart LR
 4. Sync worker picks up the event. If the project is linked to GitHub, it updates the issue's labels and open/closed state.
 5. The resulting GitHub webhook is recognized as our own and ignored (see §8.3).
 
-If the home server is unreachable, the PWA shows "Offline: changes paused" and keeps the board readable.
+If the home server is unreachable, the PWA shows a banner ("Home server unreachable: you can view, but changes are paused."; when the server answers but is unhealthy, "The server is having trouble: you can view, but changes are paused.") and keeps the board readable.
 
 ### 4.2 Someone edits the issue on GitHub
 1. Webhook arrives → verify HMAC signature → record `X-GitHub-Delivery` (dedupe) → queue → reply `202` in well under 1 s.
@@ -268,7 +268,7 @@ Claude adds the custom connector → discovers `/.well-known/oauth-protected-res
 web/src/
   main.ts · router.ts
   api/          client.ts (writes → FastAPI) + generated API and DB types
-  stores/       auth · projects · board · today · realtime · serverStatus
+  stores/       auth · me · projects · serverStatus (board · today · realtime planned)
   composables/  shared stateful logic (useXxx), e.g. Realtime subscriptions
   lib/          pure helpers: dates/timezones, position midpoints
                 + supabase.ts, the single Supabase client
@@ -317,10 +317,10 @@ The worker runs **in-process** as an asyncio task. That's fine for one machine, 
 
 ## 12. Security checklist
 
-- Frontend ships only the Supabase **anon** key. Service-role key, GitHub App private key and webhook secret live in the home server's `.env`, which is never committed.
+- Frontend ships only the Supabase **publishable** key (`VITE_SUPABASE_PUBLISHABLE_KEY`). Service-role key, GitHub App private key and webhook secret live in the home server's `.env`, which is never committed.
 - RLS on every table, tested with pgTAP (`supabase test db`) locally and in CI.
 - **Funnel exposes only the API port.** Every route requires a Supabase JWT, an OAuth token or a valid webhook signature, except `/health`, the one unauthenticated route: it returns 200 `{status, db, env, version}`, or 503 with `db: "error"` when the database is unreachable. FastAPI `/docs` is disabled outside local dev.
-- Auth status codes: 401 = bad or missing token; 503 = the server cannot verify right now (JWKS unreachable). Clients must not sign out on 503. Issuer mismatches and JWKS failures are logged at WARNING (never the token); startup warns when a non-local env points at a loopback `SUPABASE_URL`.
+- Auth status codes: 401 = bad or missing token; 503 = the server cannot verify right now (JWKS unreachable). Clients must not sign out on 503. Client behaviour on 401: refresh the session once and retry; if the refresh is `invalid`, sign out; if the retry still gets 401 after a good refresh, the server rejected a session GoTrue just confirmed (wrong `SUPABASE_URL`, signing-key or issuer/audience mismatch), so the client treats the server as degraded and does not sign out. That state is sticky (`isSessionRejected` in the server-status store): `/health` 200 never clears it, only a successful authenticated call does, and Phase 1 writes must treat it as read-only. Issuer mismatches and JWKS failures are logged at WARNING (never the token); startup warns when a non-local env points at a loopback `SUPABASE_URL`.
 - GitHub webhooks: verify `X-Hub-Signature-256` over the raw body.
 - CORS allows only the github.io origin (+ localhost in dev).
 - Invite tokens: 32 random bytes, hashed at rest, expiring, revocable, use-counted.
