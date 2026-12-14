@@ -285,7 +285,7 @@ web/src/
 
 **PWA:** installable, app shell cached, last-loaded data viewable offline (read-only).
 
-**GitHub Pages specifics:** Vite `base: '/project-life-kanban/'`. Copy `index.html` → `404.html` at build so deep links (`/invite/<token>`, `/oauth/consent`, `/auth/callback`) work. Supabase auth uses the **PKCE** flow. Auth redirect URL allowlist (patterns): `https://quangthuyhoang.github.io/project-life-kanban/**` and `http://localhost:5173/project-life-kanban/**` (local `supabase/config.toml` also lists `http://127.0.0.1:5173/project-life-kanban/**`). The post-sign-in redirect is kept in localStorage (15 min expiry, validated, cleared on read) so a magic link opened in a new tab keeps the deep link.
+**GitHub Pages specifics:** Vite `base: '/project-life-kanban/'`. Copy `index.html` → `404.html` at build so deep links (`/invite/<token>`, `/oauth/consent`, `/auth/callback`) work. Supabase auth uses the **PKCE** flow. Auth redirect URL allowlist (patterns): `https://quangthuyhoang.github.io/project-life-kanban/**` and `http://localhost:5173/project-life-kanban/**` (local `supabase/config.toml` also lists `http://127.0.0.1:5173/project-life-kanban/**` and the `npm run preview` origins `http://localhost:4173/project-life-kanban/**` and `http://127.0.0.1:4173/project-life-kanban/**`). The post-sign-in redirect is kept in localStorage (15 min expiry, validated, cleared on read) so a magic link opened in a new tab keeps the deep link.
 
 ---
 

@@ -19,7 +19,10 @@ const { needRefresh, offlineReady, updateServiceWorker } = useRegisterSW({
 let hideTimer: ReturnType<typeof setTimeout> | undefined
 watch(offlineReady, (isReady) => {
   clearTimeout(hideTimer)
-  if (isReady) hideTimer = setTimeout(dismiss, OFFLINE_READY_VISIBLE_MS)
+  if (isReady)
+    hideTimer = setTimeout(() => {
+      offlineReady.value = false
+    }, OFFLINE_READY_VISIBLE_MS)
 })
 onScopeDispose(() => clearTimeout(hideTimer))
 

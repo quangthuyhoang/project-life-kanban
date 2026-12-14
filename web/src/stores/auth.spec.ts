@@ -216,6 +216,40 @@ describe('auth store start with a stored session', () => {
     expect(store.session?.access_token).toBe('fresh')
   })
 
+  it('keeps a cross-tab SIGNED_OUT that arrives before the timeout fallback', async () => {
+    vi.stubGlobal('navigator', { onLine: true })
+    const store = useAuthStore()
+    const init = store.init()
+    await vi.advanceTimersByTimeAsync(1000)
+    auth.onAuthStateChange.mock.calls[0]?.[0]('SIGNED_OUT', null)
+    await vi.advanceTimersByTimeAsync(2000)
+    await init
+    expect(store.isSignedIn).toBe(false)
+  })
+
+  it('keeps an auth event that arrives before a late result', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const store = useAuthStore()
+    await store.init()
+    auth.onAuthStateChange.mock.calls[0]?.[0]('TOKEN_REFRESHED', {
+      ...SESSION,
+      access_token: 'event',
+    })
+    resolveSession({ data: { session: { ...SESSION, access_token: 'late' } }, error: null })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.session?.access_token).toBe('event')
+  })
+
+  it('ignores a late result once the fallback session was replaced', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const store = useAuthStore()
+    await store.init()
+    store.session = null
+    resolveSession({ data: { session: { ...SESSION, access_token: 'late' } }, error: null })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.isSignedIn).toBe(false)
+  })
+
   it('waits for getSession without a timeout when nothing is stored', async () => {
     localStorage.clear()
     vi.stubGlobal('navigator', { onLine: true })

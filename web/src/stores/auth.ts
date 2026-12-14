@@ -52,12 +52,14 @@ export const useAuthStore = defineStore('auth', () => {
       applyResult(first)
       return
     }
+    // A cross-tab event during the wait is newer than what we read from storage.
+    if (hasSeenAuthEvent) return
     session.value = stored
     pending
       .then((result) => {
         // A late retryable error changes nothing; the user may also have signed out meanwhile.
         const isDefinitive = !result.error || !isAuthRetryableFetchError(result.error)
-        if (isDefinitive && session.value === stored) applyResult(result)
+        if (isDefinitive && !hasSeenAuthEvent && session.value === stored) applyResult(result)
       })
       .catch(() => undefined)
   }
@@ -71,13 +73,16 @@ export const useAuthStore = defineStore('auth', () => {
     return isAuthRetryableFetchError(error) ? readStoredSession() : null
   }
 
+  let hasSeenAuthEvent = false
   let initPromise: Promise<void> | null = null
 
   async function start(): Promise<void> {
     // Registered once; supabase-js emits SIGNED_IN, TOKEN_REFRESHED, SIGNED_OUT. INITIAL_SESSION
     // is skipped: it is null when the offline refresh fails, and getSession() below sets the start state.
     supabase.auth.onAuthStateChange((event, next) => {
-      if (event !== 'INITIAL_SESSION') session.value = next
+      if (event === 'INITIAL_SESSION') return
+      hasSeenAuthEvent = true
+      session.value = next
     })
     const pending = supabase.auth.getSession()
     const stored = readStoredSession()

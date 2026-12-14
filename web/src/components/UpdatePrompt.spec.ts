@@ -61,10 +61,10 @@ describe('UpdatePrompt', () => {
       offlineReady.value = true
       await nextTick()
       expect(wrapper.text()).toContain('Ready to work offline')
-      await vi.advanceTimersByTimeAsync(5000)
-      expect(wrapper.text()).toBe('')
       needRefresh.value = true
-      await vi.advanceTimersByTimeAsync(60_000)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(offlineReady.value).toBe(false)
+      expect(wrapper.text()).not.toContain('Ready to work offline')
       expect(wrapper.text()).toContain('New version available')
     } finally {
       vi.useRealTimers()
