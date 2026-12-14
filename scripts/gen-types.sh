@@ -11,13 +11,17 @@ if ! supabase status >/dev/null 2>&1; then
 fi
 
 (cd api && uv run python -m scripts.export_openapi)
-(cd web && npx --no-install openapi-typescript ../api/openapi.json -o src/api/schema.d.ts)
+(cd web && npx --no-install openapi-typescript ../api/openapi.json -o src/api/schema.d.ts &&
+  npx --no-install prettier --write src/api/schema.d.ts >/dev/null)
 
 # Write to a temp file and move it into place so a failed run never truncates the committed file.
 # The CLI prints version banners and warnings on stderr, so stdout is the generated file only.
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT
-supabase gen types typescript --schema public >"$tmp"
+# Format with the lockfile-pinned prettier so output doesn't depend on the CLI version's whitespace.
+supabase gen types typescript --schema public |
+  (cd web && npx --no-install prettier --stdin-filepath src/api/database.types.ts) >"$tmp"
+chmod 644 "$tmp"
 mv "$tmp" web/src/api/database.types.ts
 
 echo "Generated api/openapi.json, web/src/api/schema.d.ts and web/src/api/database.types.ts"

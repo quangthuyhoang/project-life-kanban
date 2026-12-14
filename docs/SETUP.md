@@ -19,7 +19,7 @@ make dev-api   # API on http://127.0.0.1:8000
 make dev-web   # web app on http://localhost:5173/project-life-kanban/
 ```
 
-Before opening a PR: `make lint typecheck test`. After changing an API schema or a migration, run `make types` (needs `make dev-db` running) and commit the output. Run `make` to list every target.
+Before opening a PR: `make lint typecheck test`. After changing an API schema or a migration, run `make types` (needs `make dev-db` running) and commit the output. The output is formatted with the repo's prettier, but its content tracks the Supabase CLI version: use Supabase CLI 3.5.x (CI pins the same version). Run `make` to list every target.
 
 ## Local database
 The local Supabase stack runs in Docker and is configured in `supabase/config.toml`.

@@ -32,7 +32,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC"]
 [tool.pyright]
 typeCheckingMode = "standard"
 pythonVersion = "3.12"
-include = ["app", "tests"]
+include = ["app", "tests", "scripts"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
