@@ -1,5 +1,6 @@
 // Tests for SettingsView: the session-rejected message and the effective server status.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
@@ -18,7 +19,7 @@ vi.mock('@/api/client', () => ({
 }))
 vi.mock('@/config', () => ({ config: { apiBaseUrl: 'http://api.test' } }))
 vi.mock('@/composables/useSignOut', () => ({
-  useSignOut: () => ({ signOut: vi.fn(), errorMessage: { value: null } }),
+  useSignOut: () => ({ signOut: vi.fn(), errorMessage: ref(null) }),
 }))
 
 import { ApiError } from '@/api/client'

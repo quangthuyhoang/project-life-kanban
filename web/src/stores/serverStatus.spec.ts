@@ -47,6 +47,14 @@ describe('serverStatus store', () => {
     expect(store.effectiveStatus).toBe('degraded')
   })
 
+  it('shows offline over a rejected session', () => {
+    const store = useServerStatusStore()
+    store.setSessionRejected(true)
+    store.report('offline')
+    expect(store.effectiveStatus).toBe('offline')
+    expect(store.isSessionRejected).toBe(true)
+  })
+
   it('records when the status was last updated', () => {
     const store = useServerStatusStore()
     expect(store.lastCheckedAt).toBeNull()

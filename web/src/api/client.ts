@@ -103,6 +103,10 @@ async function tracked<T>(request: () => Promise<T>): Promise<T> {
     if (error instanceof ApiError) {
       if (error.status === 503) serverStatus.report('degraded')
       if (error.isSessionRejected) serverStatus.setSessionRejected(true)
+      // Any other HTTP answer (404, 409, 422...) shows the API accepted our token.
+      else if (error.status !== 0 && error.status !== 401 && error.status !== 503) {
+        serverStatus.setSessionRejected(false)
+      }
       if (error.status === 0) serverStatus.report('offline')
     }
     throw error

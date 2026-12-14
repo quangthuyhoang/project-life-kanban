@@ -12,10 +12,11 @@ export const useServerStatusStore = defineStore('serverStatus', () => {
   // Sticky: /health can't tell whether the API accepts our session, so only an authenticated
   // call succeeding clears it. Phase 1 writes must treat it as read-only.
   const isSessionRejected = ref(false)
-  /** What the UI shows: degraded while the server rejects our session, else the /health status. */
-  const effectiveStatus = computed<ServerState>(() =>
-    isSessionRejected.value ? 'degraded' : status.value,
-  )
+  /** What the UI shows: offline wins, then degraded while the session is rejected, else /health. */
+  const effectiveStatus = computed<ServerState>(() => {
+    if (status.value === 'offline') return 'offline'
+    return isSessionRejected.value ? 'degraded' : status.value
+  })
   // Overlapping checks (poll, focus, Retry) can finish out of order; only the newest may win.
   let latestCheck = 0
 

@@ -10,7 +10,8 @@ export interface ServerNotice {
 
 /** Returns null when everything is fine (or not yet known). */
 export function serverNotice(status: ServerState, isSessionRejected: boolean): ServerNotice | null {
-  if (isSessionRejected) {
+  // Offline wins: a rejected session is moot while the server can't be reached.
+  if (isSessionRejected && status !== 'offline') {
     return {
       banner: "The server couldn't verify your sign-in: you can view, but changes are paused.",
       reason: "the server couldn't verify your sign-in",

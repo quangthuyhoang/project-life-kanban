@@ -99,6 +99,13 @@ describe('getMe', () => {
     expect(useServerStatusStore().isSessionRejected).toBe(false)
   })
 
+  it('clears the rejected-session flag on a 404 because the API accepted the token', async () => {
+    useServerStatusStore().setSessionRejected(true)
+    fetchMock.mockResolvedValue(json(404))
+    await expect(getMe()).rejects.toMatchObject({ status: 404 })
+    expect(useServerStatusStore().isSessionRejected).toBe(false)
+  })
+
   it('signs out when the refresh is rejected', async () => {
     fetchMock.mockResolvedValue(json(401))
     auth.refreshSession.mockResolvedValue({ data: { session: null }, error: { message: 'bad' } })
