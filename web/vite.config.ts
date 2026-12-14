@@ -6,15 +6,20 @@ import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
+import { BACKGROUND_COLOR, THEME_COLOR } from './pwa-theme.ts'
+
 const BASE = '/project-life-kanban/'
-// Manifest colours cannot read CSS tokens: keep in sync with --color-accent in styles.css.
-const THEME_COLOR = '#1d4ed8'
-const BACKGROUND_COLOR = '#ffffff'
 
 export default defineConfig({
   base: BASE,
   plugins: [
     vue(),
+    {
+      name: 'inject-theme-color',
+      transformIndexHtml: () => [
+        { tag: 'meta', attrs: { name: 'theme-color', content: THEME_COLOR }, injectTo: 'head' },
+      ],
+    },
     tailwindcss(),
     VitePWA({
       // The user decides when to reload into a new version (see UpdatePrompt.vue).

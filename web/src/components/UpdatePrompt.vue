@@ -1,7 +1,12 @@
 <script setup lang="ts">
 // Toast that offers a service-worker update (or confirms offline readiness) on every route.
-import { computed } from 'vue'
+import { computed, onScopeDispose, watch } from 'vue'
 import { useRegisterSW } from 'virtual:pwa-register/vue'
+
+// On phones the bottom tab bar (3.5rem plus safe area) sits where the toast would be.
+defineProps<{ aboveTabBar: boolean }>()
+
+const OFFLINE_READY_VISIBLE_MS = 5000
 
 const { needRefresh, offlineReady, updateServiceWorker } = useRegisterSW({
   onRegisterError(error: unknown) {
@@ -9,6 +14,14 @@ const { needRefresh, offlineReady, updateServiceWorker } = useRegisterSW({
     console.error('Service worker registration failed', error)
   },
 })
+
+// Only the informational message times out; the update prompt stays until acted on.
+let hideTimer: ReturnType<typeof setTimeout> | undefined
+watch(offlineReady, (isReady) => {
+  clearTimeout(hideTimer)
+  if (isReady) hideTimer = setTimeout(dismiss, OFFLINE_READY_VISIBLE_MS)
+})
+onScopeDispose(() => clearTimeout(hideTimer))
 
 const isVisible = computed(() => needRefresh.value || offlineReady.value)
 
@@ -26,7 +39,12 @@ function reload(): void {
   <div
     role="status"
     aria-live="polite"
-    class="pointer-events-none fixed inset-x-0 bottom-0 z-50 flex justify-center p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
+    class="pointer-events-none fixed inset-x-0 z-50 flex justify-center p-4 md:bottom-0"
+    :class="
+      aboveTabBar
+        ? 'bottom-[calc(3.5rem+env(safe-area-inset-bottom))]'
+        : 'bottom-0 pb-[max(1rem,env(safe-area-inset-bottom))]'
+    "
   >
     <div
       v-if="isVisible"

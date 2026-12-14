@@ -15,6 +15,11 @@ export type RefreshResult =
   | { readonly status: 'invalid' }
   | { readonly status: 'network' }
 
+type SessionResult = Awaited<ReturnType<typeof supabase.auth.getSession>>
+
+const SESSION_WAIT_MS = 2500
+const TIMED_OUT = Symbol('timed out')
+
 const OK: AuthResult = { ok: true }
 
 export const useAuthStore = defineStore('auth', () => {
@@ -22,6 +27,40 @@ export const useAuthStore = defineStore('auth', () => {
   const ready = ref(false)
   const user = computed(() => session.value?.user ?? null)
   const isSignedIn = computed(() => session.value !== null)
+
+  function applyResult({ data, error }: SessionResult): void {
+    session.value = error ? sessionAfterError(error) : data.session
+  }
+
+  /**
+   * An expired access token plus a dead network makes getSession() retry refreshes for ~25 s, which
+   * would leave a blank screen. So with a stored session, open with it right away when the browser
+   * is offline, or after SESSION_WAIT_MS otherwise, and let the real result correct it later.
+   */
+  async function startWithStoredSession(
+    pending: Promise<SessionResult>,
+    stored: Session,
+  ): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const wait = new Promise<typeof TIMED_OUT>((resolve) => {
+      if (navigator.onLine) timer = setTimeout(resolve, SESSION_WAIT_MS, TIMED_OUT)
+      else resolve(TIMED_OUT)
+    })
+    const first = await Promise.race([pending, wait])
+    clearTimeout(timer)
+    if (first !== TIMED_OUT) {
+      applyResult(first)
+      return
+    }
+    session.value = stored
+    pending
+      .then((result) => {
+        // A late retryable error changes nothing; the user may also have signed out meanwhile.
+        const isDefinitive = !result.error || !isAuthRetryableFetchError(result.error)
+        if (isDefinitive && session.value === stored) applyResult(result)
+      })
+      .catch(() => undefined)
+  }
 
   /**
    * With an expired access token and no network, getSession() returns a retryable error even
@@ -40,8 +79,14 @@ export const useAuthStore = defineStore('auth', () => {
     supabase.auth.onAuthStateChange((event, next) => {
       if (event !== 'INITIAL_SESSION') session.value = next
     })
-    const { data, error } = await supabase.auth.getSession()
-    session.value = error ? sessionAfterError(error) : data.session
+    const pending = supabase.auth.getSession()
+    const stored = readStoredSession()
+    if (stored === null) {
+      // Never cut short: a first sign-in (PKCE code exchange) runs inside getSession().
+      applyResult(await pending)
+    } else {
+      await startWithStoredSession(pending, stored)
+    }
     ready.value = true
   }
 

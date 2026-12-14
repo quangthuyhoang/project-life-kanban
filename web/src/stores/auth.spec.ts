@@ -1,5 +1,5 @@
 // Tests for the auth store and the router guard, mocking the Supabase client at the boundary.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory } from 'vue-router'
 
@@ -145,6 +145,88 @@ describe('auth store', () => {
   it('signInWithEmail returns the error as a value', async () => {
     auth.signInWithOtp.mockResolvedValue({ error: { message: 'boom' } })
     expect(await useAuthStore().signInWithEmail('a@b.co')).toEqual({ ok: false, error: 'boom' })
+  })
+})
+
+describe('auth store start with a stored session', () => {
+  const stored = { ...SESSION, refresh_token: 'r' }
+  type Result = { data: { session: unknown }; error: unknown }
+  let resolveSession: (r: Result) => void
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.setItem('life-kanban-auth', JSON.stringify(stored))
+    auth.getSession.mockReturnValue(
+      new Promise<Result>((resolve) => {
+        resolveSession = resolve
+      }),
+    )
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('opens at once with the stored session when the device is offline', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const store = useAuthStore()
+    await store.init()
+    expect(store.isSignedIn).toBe(true)
+  })
+
+  it('falls back to the stored session after the timeout when online', async () => {
+    vi.stubGlobal('navigator', { onLine: true })
+    const store = useAuthStore()
+    let done = false
+    const init = store.init().then(() => (done = true))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(done).toBe(false)
+    await vi.advanceTimersByTimeAsync(600)
+    await init
+    expect(store.isSignedIn).toBe(true)
+  })
+
+  it('ignores a late retryable error', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const store = useAuthStore()
+    await store.init()
+    resolveSession({ data: { session: null }, error: NETWORK_ERROR })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.isSignedIn).toBe(true)
+  })
+
+  it('signs out on a late definitive auth error', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const store = useAuthStore()
+    await store.init()
+    resolveSession({
+      data: { session: null },
+      error: { __isAuthError: true, name: 'AuthApiError', status: 400, message: 'bad' },
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.isSignedIn).toBe(false)
+  })
+
+  it('applies a late session', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const store = useAuthStore()
+    await store.init()
+    resolveSession({ data: { session: { ...SESSION, access_token: 'fresh' } }, error: null })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.session?.access_token).toBe('fresh')
+  })
+
+  it('waits for getSession without a timeout when nothing is stored', async () => {
+    localStorage.clear()
+    vi.stubGlobal('navigator', { onLine: true })
+    const store = useAuthStore()
+    let done = false
+    const init = store.init().then(() => (done = true))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(done).toBe(false)
+    resolveSession({ data: { session: SESSION }, error: null })
+    await init
+    expect(store.isSignedIn).toBe(true)
   })
 })
 

@@ -15,6 +15,7 @@
 
 @theme {
   /* Accent for the active tab and focus rings; both pairs meet WCAG AA on their surfaces. */
+  /* Mirrored by THEME_COLOR in pwa-theme.ts (manifest, theme-color meta, icons). */
   --color-accent: #1d4ed8;
   --color-accent-dark: #93c5fd;
   --color-warning-surface: #fef3c7;

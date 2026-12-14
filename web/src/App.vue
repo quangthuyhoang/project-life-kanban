@@ -51,5 +51,5 @@ function retry(): void {
   <main v-else class="min-h-dvh p-4">
     <RouterView />
   </main>
-  <UpdatePrompt />
+  <UpdatePrompt :above-tab-bar="hasShell" />
 </template>

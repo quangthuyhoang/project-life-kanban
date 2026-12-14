@@ -48,7 +48,7 @@ The port is bound to `127.0.0.1` only. `host.docker.internal` works on Docker De
 Against *local* Supabase the container covers `/health` only: inside it `SUPABASE_URL=http://127.0.0.1:54321` points at the container itself, and changing it to `host.docker.internal` would break the JWT issuer check (local tokens carry `iss=http://127.0.0.1:54321/auth/v1`). Use `make dev-api` to test authenticated endpoints locally. On the home server both URLs are the cloud Supabase URLs, so Docker works fully there.
 
 ## PWA icons and install check
-The icons in `web/public/` (`pwa-*.png`, `maskable-icon-512x512.png`, `apple-touch-icon-180x180.png`, `favicon.ico`) are generated from `web/public/logo.svg` and committed; CI does not regenerate them. After editing the logo, run `cd web && npm run generate-pwa-assets` and commit the result. Colours live in `web/vite.config.ts` (manifest) and `web/index.html` (`theme-color`); keep them in sync with `--color-accent` in `web/src/styles.css`.
+The icons in `web/public/` (`pwa-*.png`, `maskable-icon-512x512.png`, `apple-touch-icon-180x180.png`, `favicon.ico`) are generated from `web/public/logo.svg` and committed; CI does not regenerate them. After editing the logo, run `cd web && npm run generate-pwa-assets` and commit the result. The brand colours live in `web/pwa-theme.ts` (manifest, `theme-color` meta, icon background); keep them in sync with `--color-accent` in `web/src/styles.css`.
 
 The service worker caches only the app shell (no API or Supabase responses) and is not active under `npm run dev`. To test it: `cd web && npm run build && npm run preview`, then open http://localhost:4173/project-life-kanban/ and use DevTools > Application (Manifest, Service Workers).
 
@@ -58,7 +58,7 @@ Every variable is also listed in the matching `.env.example`. Never commit real 
 | Variable | Where | Example | Notes |
 |---|---|---|---|
 | `APP_ENV` | `api/.env` | `local` | `local`, `home` or `prod`. `/docs` is served only when `local`. |
-| `CORS_ORIGINS` | `api/.env` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins. Home: the github.io origin. |
+| `CORS_ORIGINS` | `api/.env` | `http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173` | Comma-separated allowed browser origins (4173 is `npm run preview`). Home: the github.io origin. |
 | `SUPABASE_URL` | `api/.env` | `http://127.0.0.1:54321` | Supabase API URL. Must match the token issuer host exactly (local: `127.0.0.1`, not `localhost`). |
 | `SUPABASE_DB_URL` | `api/.env` | `postgresql+asyncpg://postgres:postgres@127.0.0.1:54322/postgres` | Home uses the Supabase Session pooler URL with the `postgresql+asyncpg://` scheme. |
 | `SUPABASE_JWT_SECRET` | `api/.env` | *(empty)* | Local only: the `JWT secret` from `supabase status`, used to mint HS256 test tokens. Leave empty on the home server (HS256 is then refused). Real sign-ins use ES256 via JWKS and need no secret. |
