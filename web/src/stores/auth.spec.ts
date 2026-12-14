@@ -5,6 +5,7 @@ import { createMemoryHistory } from 'vue-router'
 
 const auth = vi.hoisted(() => ({
   getSession: vi.fn(),
+  refreshSession: vi.fn(),
   onAuthStateChange: vi.fn(),
   signInWithOAuth: vi.fn(),
   signInWithOtp: vi.fn(),
@@ -42,8 +43,31 @@ describe('auth store', () => {
     const store = useAuthStore()
     await store.init()
     expect(store.isSignedIn).toBe(true)
-    expect(store.accessToken).toBe('tok')
     expect(store.user?.id).toBe('u1')
+  })
+
+  it('getAccessToken reads the current session, not a cached value', async () => {
+    auth.getSession.mockResolvedValue({ data: { session: SESSION }, error: null })
+    const store = useAuthStore()
+    await store.init()
+    auth.getSession.mockResolvedValue({
+      data: { session: { ...SESSION, access_token: 'new' } },
+      error: null,
+    })
+    expect(await store.getAccessToken()).toBe('new')
+  })
+
+  it('refreshAccessToken reports ok, invalid and network outcomes', async () => {
+    const store = useAuthStore()
+    auth.refreshSession.mockResolvedValue({ data: { session: SESSION }, error: null })
+    expect(await store.refreshAccessToken()).toEqual({ status: 'ok', token: 'tok' })
+    auth.refreshSession.mockResolvedValue({ data: { session: null }, error: { message: 'bad' } })
+    expect(await store.refreshAccessToken()).toEqual({ status: 'invalid' })
+    auth.refreshSession.mockResolvedValue({
+      data: { session: null },
+      error: { __isAuthError: true, name: 'AuthRetryableFetchError', status: 0, message: 'x' },
+    })
+    expect(await store.refreshAccessToken()).toEqual({ status: 'network' })
   })
 
   it('signInWithGoogle requests the google provider with the callback URL', async () => {
