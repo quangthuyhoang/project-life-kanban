@@ -138,4 +138,3 @@ export interface operations {
     }
   }
 }
-// stale
