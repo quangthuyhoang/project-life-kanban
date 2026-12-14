@@ -1,5 +1,7 @@
 # Life Kanban
 
+[![CI](https://github.com/quangthuyhoang/project-life-kanban/actions/workflows/ci.yml/badge.svg)](https://github.com/quangthuyhoang/project-life-kanban/actions/workflows/ci.yml)
+
 A phone-first kanban board for every part of life and business. It has project boards, a mixed **Today** list, and integrations that keep cards current on their own:
 
 - **GitHub**: two-way sync with repo Issues

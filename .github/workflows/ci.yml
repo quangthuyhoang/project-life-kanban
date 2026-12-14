@@ -1,0 +1,161 @@
+# CI: lint, typecheck and tests for web, api and database; same commands as `make lint typecheck test`.
+# Job names (web, api, types-fresh, db) are the required checks for branch protection.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Job-level `if` (not workflow-level `paths:`) so skipped jobs still report as satisfied checks.
+  # Fail-safe: if this job fails, the heavy jobs run anyway, so a filter outage never skips tests.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.filter.outputs.web }}
+      api: ${{ steps.filter.outputs.api }}
+      db: ${{ steps.filter.outputs.db }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            web:
+              - 'web/**'
+              - '.nvmrc'
+              - '.editorconfig'
+              - '.github/workflows/ci.yml'
+            api:
+              - 'api/**'
+              - '.github/workflows/ci.yml'
+            db:
+              - 'supabase/**'
+              - 'api/**'
+              - 'web/src/api/**'
+              - '.editorconfig'
+              - 'web/package-lock.json'
+              - 'scripts/gen-types.sh'
+              - '.github/workflows/ci.yml'
+
+  web:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test -- --run
+      - run: npm run build
+        env:
+          VITE_SUPABASE_URL: http://localhost
+          VITE_SUPABASE_PUBLISHABLE_KEY: dummy
+          VITE_API_BASE_URL: http://localhost
+
+  api:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.api == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pyright
+      # No Supabase here, so db-marked tests skip; the `db` job runs them with --require-db.
+      - run: uv run pytest
+
+  # Fast, DB-less freshness check of the OpenAPI-derived files.
+  types-fresh:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.api == 'true' || needs.changes.outputs.web == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: uv sync --frozen
+        working-directory: api
+      - run: npm ci
+        working-directory: web
+      - run: ./scripts/gen-types.sh --api-only
+      - name: Fail if generated API types are stale
+        run: |
+          if ! git diff --exit-code api/openapi.json web/src/api/schema.d.ts; then
+            echo "::error::Generated API types are stale. Run \`make types\` and commit the result."
+            exit 1
+          fi
+
+  db:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # Pinned to the CLI version that generated the committed database.types.ts.
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # Keep Postgres, Auth (gotrue), Kong and PostgREST: the API db tests sign in through GoTrue.
+      - run: supabase start -x realtime,storage-api,imgproxy,mailpit,studio,edge-runtime,logflare,vector,supavisor
+      - run: supabase test db
+      - run: uv sync --frozen
+        working-directory: api
+      - run: npm ci
+        working-directory: web
+      - name: API tests against the same Supabase (none may skip)
+        run: uv run pytest -m db --require-db
+        working-directory: api
+      - run: ./scripts/gen-types.sh
+      - name: Fail if generated types are stale
+        run: |
+          if ! git diff --exit-code api/openapi.json web/src/api/schema.d.ts web/src/api/database.types.ts; then
+            echo "::error::Generated types are stale. Run \`make types\` and commit the result."
+            exit 1
+          fi

@@ -8,6 +8,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import NoReturn
 
 import jwt
 import pytest
@@ -50,16 +51,37 @@ def is_settings_db_local() -> bool:
     return url.host in (DB_HOST, "localhost") and url.port == DB_PORT
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip tests marked `db` unless local Supabase is running and is the configured DB."""
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Add `--require-db`: db tests fail instead of skipping (used by CI so none go silent)."""
+    parser.addoption(
+        "--require-db",
+        action="store_true",
+        default=False,
+        help="fail, rather than skip, db tests when local Supabase is unavailable",
+    )
+
+
+def skip_or_fail(config: pytest.Config, reason: str) -> NoReturn:
+    """Skip the current test, or fail it when `--require-db` is set."""
+    if config.getoption("--require-db"):
+        pytest.fail(reason, pytrace=False)
+    pytest.skip(reason)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip tests marked `db` unless local Supabase is running and is the configured DB.
+
+    With `--require-db` an unavailable database is a usage error instead of a skip.
+    """
     if is_local_db_reachable() and is_settings_db_local():
         return
-    skip = pytest.mark.skip(
-        reason=f"local Supabase not reachable on {DB_HOST}:{DB_PORT} or not the configured DB"
-    )
-    for item in items:
-        if "db" in item.keywords:
-            item.add_marker(skip)
+    reason = f"local Supabase not reachable on {DB_HOST}:{DB_PORT} or not the configured DB"
+    db_items = [item for item in items if "db" in item.keywords]
+    if db_items and config.getoption("--require-db"):
+        raise pytest.UsageError(f"--require-db: {reason}")
+    skip = pytest.mark.skip(reason=reason)
+    for item in db_items:
+        item.add_marker(skip)
 
 
 @pytest.fixture(autouse=True)
@@ -204,8 +226,10 @@ class LocalSupabaseKeys:
 
 
 @pytest.fixture(scope="session")
-def local_supabase_keys() -> LocalSupabaseKeys:
+def local_supabase_keys(request: pytest.FixtureRequest) -> LocalSupabaseKeys:
     """Read keys from `supabase status -o json` so none are committed; skip if unavailable.
+
+    With `--require-db` an unavailable CLI or missing key fails instead.
 
     Only db-marked tests request this, so unit tests never shell out.
     """
@@ -224,5 +248,7 @@ def local_supabase_keys() -> LocalSupabaseKeys:
             jwt_secret=status["JWT_SECRET"],
         )
     except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
-        pytest.skip(f"cannot read local Supabase keys from `supabase status`: {error!r}")
+        skip_or_fail(
+            request.config, f"cannot read local Supabase keys from `supabase status`: {error!r}"
+        )
     return keys
