@@ -12,5 +12,13 @@ export default defineConfig({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   server: { port: 5173 },
-  test: { environment: 'jsdom' },
+  test: {
+    environment: 'jsdom',
+    // Dummy public values so the suite never depends on a developer's gitignored .env.local.
+    env: {
+      VITE_SUPABASE_URL: 'http://127.0.0.1:54321',
+      VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
+      VITE_API_BASE_URL: 'http://127.0.0.1:8000',
+    },
+  },
 })
