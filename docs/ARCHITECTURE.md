@@ -117,7 +117,7 @@ All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UT
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `profiles` | `id` (= `auth.users.id`), `display_name`, `avatar_url`, `timezone` | Created on first sign-in (trigger). |
+| `profiles` | `id` (= `auth.users.id`), `display_name`, `avatar_url`, `timezone` | Created on first sign-in (trigger); `backfill_user_defaults()` covers users who signed in before the migrations existed. |
 | `projects` | `id`, `name`, `kind` (`business` \| `personal`), `color`, `icon`, `is_private_inbox`, `archived_at`, `created_by` | Sharing boundary. |
 | `project_members` | `project_id`, `user_id`, `role` (`owner` \| `editor` \| `approver` \| `viewer`), `added_by`, `added_at` | PK (`project_id`, `user_id`). |
 | `project_invites` | `id`, `project_id`, `role`, `token_hash`, `locked_email` (nullable), `max_uses`, `uses`, `expires_at`, `created_by`, `revoked_at` | Raw token is never stored. |

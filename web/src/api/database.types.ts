@@ -582,6 +582,7 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      backfill_user_defaults: { Args: Record<PropertyKey, never>; Returns: number }
       create_default_columns: {
         Args: { p_project_id: string; p_template: string }
         Returns: undefined
@@ -589,6 +590,10 @@ export type Database = {
       is_member: {
         Args: { p_min_role?: Database['public']['Enums']['member_role']; p_project_id: string }
         Returns: boolean
+      }
+      provision_user: {
+        Args: { p_email: string; p_meta: Json; p_user_id: string }
+        Returns: undefined
       }
       role_rank: { Args: { r: Database['public']['Enums']['member_role'] }; Returns: number }
       shares_project_with: { Args: { p_user_id: string }; Returns: boolean }
