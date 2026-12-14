@@ -7,9 +7,11 @@ vi.mock('@/api/client', () => ({
   getMe,
   ApiError: class ApiError extends Error {
     readonly status: number
-    constructor(status: number, message: string) {
+    readonly isSessionRejected: boolean
+    constructor(status: number, message: string, _detail?: unknown, isSessionRejected = false) {
       super(message)
       this.status = status
+      this.isSessionRejected = isSessionRejected
     }
   },
 }))
@@ -32,5 +34,16 @@ describe('me store', () => {
     const store = useMeStore()
     await store.load()
     expect(store.state).toMatchObject({ status: 'error', isProfileMissing: false })
+  })
+
+  it('flags a session the server rejected without treating it as a missing profile', async () => {
+    getMe.mockRejectedValue(new ApiError(401, 'x', undefined, true))
+    const store = useMeStore()
+    await store.load()
+    expect(store.state).toMatchObject({
+      status: 'error',
+      isProfileMissing: false,
+      isSessionRejected: true,
+    })
   })
 })

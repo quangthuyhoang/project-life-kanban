@@ -18,8 +18,15 @@ vi.mock('@/router', () => ({ router: routerMock }))
 
 import { ApiError, apiFetch, getHealth, getMe } from '@/api/client'
 import { useServerStatusStore } from '@/stores/serverStatus'
+import type { Me } from '@/api/types'
 
-const ME = { id: 'u1', email: 'a@b.co', display_name: 'Ann', avatar_url: null, timezone: 'UTC' }
+const ME = {
+  id: 'u1',
+  email: 'a@b.co',
+  display_name: 'Ann',
+  avatar_url: null,
+  timezone: 'UTC',
+} satisfies Me
 const fetchMock = vi.fn<typeof fetch>()
 
 function json(status: number, body: unknown = {}): Response {
@@ -60,20 +67,29 @@ describe('getMe', () => {
     expect(auth.signOut).not.toHaveBeenCalled()
   })
 
-  it('signs out and redirects to sign-in with the current path after a second 401', async () => {
+  it('signs out and redirects to sign-in with the current path when the refresh is invalid', async () => {
     fetchMock.mockResolvedValue(json(401))
-    auth.refreshSession.mockResolvedValue({
-      data: { session: { access_token: 'fresh' } },
-      error: null,
-    })
-    await expect(getMe()).rejects.toMatchObject({ status: 401 })
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(auth.refreshSession).toHaveBeenCalledTimes(1)
+    auth.refreshSession.mockResolvedValue({ data: { session: null }, error: { message: 'bad' } })
+    await expect(getMe()).rejects.toMatchObject({ status: 401, isSessionRejected: false })
     expect(auth.signOut).toHaveBeenCalled()
     expect(routerMock.replace).toHaveBeenCalledWith({
       name: 'sign-in',
       query: { redirect: '/projects' },
     })
+  })
+
+  it('stays signed in and marks the server degraded on 401, good refresh, 401', async () => {
+    fetchMock.mockResolvedValue(json(401))
+    auth.refreshSession.mockResolvedValue({
+      data: { session: { access_token: 'fresh' } },
+      error: null,
+    })
+    await expect(getMe()).rejects.toMatchObject({ status: 401, isSessionRejected: true })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(auth.refreshSession).toHaveBeenCalledTimes(1)
+    expect(auth.signOut).not.toHaveBeenCalled()
+    expect(routerMock.replace).not.toHaveBeenCalled()
+    expect(useServerStatusStore().status).toBe('degraded')
   })
 
   it('signs out when the refresh is rejected', async () => {
@@ -116,6 +132,16 @@ describe('getMe', () => {
 
   it('rejects a response that is not a profile', async () => {
     fetchMock.mockResolvedValue(json(200, { nope: true }))
+    await expect(getMe()).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it('rejects a profile that is missing email', async () => {
+    fetchMock.mockResolvedValue(json(200, { ...ME, email: undefined }))
+    await expect(getMe()).rejects.toBeInstanceOf(ApiError)
+  })
+
+  it('rejects a profile whose avatar_url has the wrong type', async () => {
+    fetchMock.mockResolvedValue(json(200, { ...ME, avatar_url: 42 }))
     await expect(getMe()).rejects.toBeInstanceOf(ApiError)
   })
 })

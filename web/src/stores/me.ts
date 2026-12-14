@@ -7,7 +7,12 @@ import type { Me } from '@/api/types'
 export type MeState =
   | { readonly status: 'idle' }
   | { readonly status: 'loading' }
-  | { readonly status: 'error'; readonly error: string; readonly isProfileMissing: boolean }
+  | {
+      readonly status: 'error'
+      readonly error: string
+      readonly isProfileMissing: boolean
+      readonly isSessionRejected: boolean
+    }
   | { readonly status: 'ready'; readonly data: Me }
 
 export const useMeStore = defineStore('me', () => {
@@ -26,9 +31,11 @@ export const useMeStore = defineStore('me', () => {
         return
       }
       const isProfileMissing = error instanceof ApiError && error.status === 404
+      const isSessionRejected = error instanceof ApiError && error.isSessionRejected
       state.value = {
         status: 'error',
         isProfileMissing,
+        isSessionRejected,
         error: isProfileMissing
           ? 'Your profile is missing.'
           : 'Could not load your profile right now.',
