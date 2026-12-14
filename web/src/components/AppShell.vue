@@ -6,7 +6,12 @@ import NavIcon, { type IconName } from '@/components/NavIcon.vue'
 import OfflineBanner from '@/components/OfflineBanner.vue'
 import type { ServerState } from '@/stores/serverStatus'
 
-defineProps<{ userLabel: string; avatarUrl: string | null; serverStatus: ServerState }>()
+defineProps<{
+  userLabel: string
+  avatarUrl: string | null
+  serverStatus: ServerState
+  isSessionRejected: boolean
+}>()
 defineEmits<{ signOut: []; retry: [] }>()
 
 const TABS: readonly { readonly to: string; readonly label: string; readonly icon: IconName }[] = [
@@ -25,7 +30,11 @@ const TABS: readonly { readonly to: string; readonly label: string; readonly ico
         <span class="py-3 text-lg font-semibold">Life Kanban</span>
         <AvatarMenu :label="userLabel" :avatar-url="avatarUrl" @sign-out="$emit('signOut')" />
       </div>
-      <OfflineBanner :status="serverStatus" @retry="$emit('retry')" />
+      <OfflineBanner
+        :status="serverStatus"
+        :is-session-rejected="isSessionRejected"
+        @retry="$emit('retry')"
+      />
     </header>
 
     <div class="md:flex md:items-start">

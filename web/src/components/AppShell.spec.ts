@@ -16,7 +16,7 @@ async function mountShell(path: string, status: 'online' | 'offline' | 'degraded
   await router.push(path)
   return mount(AppShell, {
     attachTo: document.body,
-    props: { userLabel: 'Ann', avatarUrl: null, serverStatus: status },
+    props: { userLabel: 'Ann', avatarUrl: null, serverStatus: status, isSessionRejected: false },
     slots: { default: '<p>content</p>' },
     global: { plugins: [router] },
   })

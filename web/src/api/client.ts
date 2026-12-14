@@ -97,10 +97,12 @@ async function tracked<T>(request: () => Promise<T>): Promise<T> {
   try {
     const result = await request()
     serverStatus.report('online')
+    serverStatus.setSessionRejected(false)
     return result
   } catch (error) {
     if (error instanceof ApiError) {
-      if (error.status === 503 || error.isSessionRejected) serverStatus.report('degraded')
+      if (error.status === 503) serverStatus.report('degraded')
+      if (error.isSessionRejected) serverStatus.setSessionRejected(true)
       if (error.status === 0) serverStatus.report('offline')
     }
     throw error

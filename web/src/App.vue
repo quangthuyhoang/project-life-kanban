@@ -17,7 +17,7 @@ const auth = useAuthStore()
 const me = useMeStore()
 const serverStatus = useServerStatusStore()
 const { state: meState } = storeToRefs(me)
-const { status } = storeToRefs(serverStatus)
+const { effectiveStatus, isSessionRejected } = storeToRefs(serverStatus)
 const { user } = storeToRefs(auth)
 const { signOut } = useSignOut()
 
@@ -34,6 +34,8 @@ const avatarUrl = computed(() =>
 
 function retry(): void {
   serverStatus.check().catch(() => undefined)
+  // /health can't clear a rejected session; an authenticated call can.
+  if (isSessionRejected.value) me.load().catch(() => undefined)
 }
 </script>
 
@@ -42,7 +44,8 @@ function retry(): void {
     v-if="hasShell"
     :user-label="userLabel"
     :avatar-url="avatarUrl"
-    :server-status="status"
+    :server-status="effectiveStatus"
+    :is-session-rejected="isSessionRejected"
     @sign-out="signOut"
     @retry="retry"
   >

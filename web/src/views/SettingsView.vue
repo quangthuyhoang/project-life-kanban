@@ -9,7 +9,7 @@ import { useServerStatusStore } from '@/stores/serverStatus'
 
 const me = useMeStore()
 const { state } = storeToRefs(me)
-const { status, lastCheckedAt } = storeToRefs(useServerStatusStore())
+const { effectiveStatus: status, lastCheckedAt } = storeToRefs(useServerStatusStore())
 const { signOut, errorMessage } = useSignOut()
 
 const STATUS_LABEL = {

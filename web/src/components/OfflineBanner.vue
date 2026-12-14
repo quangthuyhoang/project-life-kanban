@@ -1,20 +1,13 @@
 <script setup lang="ts">
 // Banner for an unreachable or unhealthy API; the screens stay usable read-only.
 import { computed } from 'vue'
+import { serverNotice } from '@/lib/serverNotice'
 import type { ServerState } from '@/stores/serverStatus'
 
-const props = defineProps<{ status: ServerState }>()
+const props = defineProps<{ status: ServerState; isSessionRejected: boolean }>()
 defineEmits<{ retry: [] }>()
 
-const message = computed(() => {
-  if (props.status === 'offline') {
-    return 'Home server unreachable: you can view, but changes are paused.'
-  }
-  if (props.status === 'degraded') {
-    return 'The server is having trouble: you can view, but changes are paused.'
-  }
-  return null
-})
+const message = computed(() => serverNotice(props.status, props.isSessionRejected)?.banner ?? null)
 </script>
 
 <template>

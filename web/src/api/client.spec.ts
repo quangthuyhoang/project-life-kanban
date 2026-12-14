@@ -89,7 +89,14 @@ describe('getMe', () => {
     expect(auth.refreshSession).toHaveBeenCalledTimes(1)
     expect(auth.signOut).not.toHaveBeenCalled()
     expect(routerMock.replace).not.toHaveBeenCalled()
-    expect(useServerStatusStore().status).toBe('degraded')
+    expect(useServerStatusStore().effectiveStatus).toBe('degraded')
+  })
+
+  it('clears the rejected-session flag once an authenticated call succeeds', async () => {
+    useServerStatusStore().setSessionRejected(true)
+    fetchMock.mockResolvedValue(json(200, ME))
+    await getMe()
+    expect(useServerStatusStore().isSessionRejected).toBe(false)
   })
 
   it('signs out when the refresh is rejected', async () => {
@@ -113,7 +120,7 @@ describe('getMe', () => {
   it('marks the server degraded on 503 and never signs out', async () => {
     fetchMock.mockResolvedValue(json(503))
     await expect(getMe()).rejects.toMatchObject({ status: 503 })
-    expect(useServerStatusStore().status).toBe('degraded')
+    expect(useServerStatusStore().effectiveStatus).toBe('degraded')
     expect(auth.signOut).not.toHaveBeenCalled()
     expect(auth.refreshSession).not.toHaveBeenCalled()
   })
