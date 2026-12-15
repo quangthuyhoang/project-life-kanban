@@ -21,6 +21,8 @@ How to run the API on the home Mac with Docker and expose it with Tailscale Funn
    | `SUPABASE_JWT_SECRET` | *(leave empty)* | Local only. Empty means HS256 test tokens are refused. |
    | `JWT_AUDIENCE` | `authenticated` | Keep the default. |
 
+   The password in `SUPABASE_DB_URL` is the same database password stored in the `SUPABASE_DB_PASSWORD` repository secret. If you reset it in the Supabase dashboard, update both, or `/health` turns 503 and DB migrate fails.
+
    `api/.env` is gitignored. Never commit it or paste it anywhere.
 
 ## 2. Start
@@ -34,7 +36,7 @@ How to run the API on the home Mac with Docker and expose it with Tailscale Funn
    tailscale funnel --bg 8000
    ```
    The first time, Tailscale may print a link to allow Funnel for your tailnet; open it and approve.
-3. Find the public URL with `tailscale funnel status` (it looks like `https://<machine>.<tailnet>.ts.net`). Save it as the `VITE_API_BASE_URL` repository variable (GitHub → Settings → Secrets and variables → Actions → Variables), with no trailing slash.
+3. Find the public URL with `tailscale funnel status` (it looks like `https://<machine>.<tailnet>.ts.net`). Save it as the `VITE_API_BASE_URL` repository variable (GitHub → Settings → Secrets and variables → Actions → Variables), with no trailing slash. Changing a variable doesn't redeploy the site, so then run Actions → **Web deploy** → **Run workflow** on `main` (see [Deploying the web app](SETUP.md#deploying-the-web-app)).
 
 ## 3. Check
 1. **From a phone on cellular** (Wi-Fi off, so the request comes from outside your network), open `https://<machine>.<tailnet>.ts.net/health`. Expect `"status":"ok"` and `"env":"home"`.
@@ -48,7 +50,7 @@ How to run the API on the home Mac with Docker and expose it with Tailscale Funn
    docker compose exec api python -c "import os, urllib.request; print(urllib.request.urlopen(os.environ['SUPABASE_URL'] + '/auth/v1/.well-known/jwks.json', timeout=5).read().decode())"
    ```
    Expect JSON with a `keys` list. A `403` means the user agent is blocked; open an issue.
-4. **A signed-in call works** (`/health` alone doesn't test auth). Sign in on the live site, then in the browser's developer console run `JSON.parse(localStorage.getItem('life-kanban-auth')).access_token` and copy the token. Then, so the token stays out of your shell history, run the block below: paste the token and press Enter (nothing is shown).
+4. **A signed-in call works** (`/health` alone doesn't test auth). Before you start, the web app must be deployed and the latest **DB migrate** run on `main` must be green (the cloud schema is applied). Sign in on the live site, then in the browser's developer console run `JSON.parse(localStorage.getItem('life-kanban-auth')).access_token` and copy the token. Then, so the token stays out of your shell history, run the block below: paste the token and press Enter (nothing is shown).
    ```bash
    read -rs TOKEN
    curl -sS -H "Authorization: Bearer $TOKEN" https://<machine>.<tailnet>.ts.net/api/me; echo
@@ -68,6 +70,7 @@ How to run the API on the home Mac with Docker and expose it with Tailscale Funn
 - **DB connection errors:** use the **Session pooler** URL on port **5432** with the `postgresql+asyncpg://` scheme. The direct `db.<ref>.supabase.co` host is IPv6-only and often unreachable from home networks. Port **6543** is the Transaction pooler; the API then switches to transaction-pooler settings (no prepared-statement cache), which works but isn't the intended setup.
 - **401 on every call:** `SUPABASE_URL` must be exactly the project that issues the tokens. `docker compose logs api` shows a WARNING `token issuer does not match expected issuer …; check SUPABASE_URL` when it's wrong. A startup WARNING `APP_ENV=home but SUPABASE_URL host is 127.0.0.1` means `api/.env` still has the local value. After editing `api/.env`, run `make home-up` again.
 - **503 on signed-in calls:** a WARNING `JWKS unavailable (…)` in `docker compose logs api` means the API can't fetch Supabase's signing keys. Run the JWKS check in [step 3](#3-check). The app stays signed in and treats the server as unavailable meanwhile.
+- **500 on `/api/me` (or the app can't load projects):** the cloud schema isn't applied. Check that the latest DB migrate run on `main` is green; re-run it after fixing its error.
 - **CORS errors in the browser console:** `CORS_ORIGINS` must be exactly `https://quangthuyhoang.github.io`, no path and no trailing slash. Run `make home-up` after changing it.
 - **`make home-up` stops at `git pull`:** the checkout has local commits or isn't on `main`. Run `git status`, then `git switch main` and resolve the difference; the script never merges or overwrites.
 
