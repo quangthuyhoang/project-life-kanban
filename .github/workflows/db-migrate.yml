@@ -1,0 +1,102 @@
+# Applies supabase/migrations to the Supabase cloud project: a dry-run plan on PRs, `db push` on main.
+# Needs the SUPABASE_ACCESS_TOKEN, SUPABASE_DB_PASSWORD and SUPABASE_PROJECT_ID repository secrets (issue #1).
+name: DB migrate
+
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/checks/**'
+      - 'scripts/check-db-privileges.sh'
+      - '.github/workflows/db-migrate.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/checks/**'
+      - 'scripts/check-db-privileges.sh'
+      - '.github/workflows/db-migrate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # explicit: adds -o pipefail, so a failed command in a pipe fails the step
+
+# Every step gets the secrets from the job env; GitHub masks their values in logs. Never echo them.
+# CLI 3.x commands target the local stack unless given --remote, so every cloud command passes it.
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      # Same CLI version as ci.yml, so local, CI and cloud runs agree.
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - name: Fail if a secret is missing
+        run: &check-secrets |
+          missing=()
+          for name in SUPABASE_ACCESS_TOKEN SUPABASE_DB_PASSWORD SUPABASE_PROJECT_ID; do
+            if [[ -z "${!name}" ]]; then missing+=("$name"); fi
+          done
+          if ((${#missing[@]} > 0)); then
+            echo "::error title=Missing secrets::Set the repository secrets ${missing[*]} (see issue #1)."
+            exit 1
+          fi
+      - name: Link the cloud project
+        run: supabase link --project-ref "$SUPABASE_PROJECT_ID"
+      - name: Plan (dry run)
+        id: plan
+        run: supabase db push --remote --dry-run 2>&1 | tee "$RUNNER_TEMP/plan.txt"
+      - name: Write the plan to the job summary
+        if: ${{ !cancelled() && steps.plan.outcome != 'skipped' }}
+        run: |
+          {
+            echo "### Database migration plan (dry run, ${{ steps.plan.outcome }})"
+            echo '```text'
+            # Drop the CLI's update notice; it isn't part of the plan.
+            grep -v -E '^(A new version of Supabase CLI|We recommend updating)' "$RUNNER_TEMP/plan.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    # Only main's migrations may reach the cloud; workflow_dispatch can otherwise run from any branch.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The environment lets the owner add required reviewers later; no rules are set today.
+    environment: home
+    concurrency:
+      group: db-migrate
+      cancel-in-progress: false
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - name: Fail if a secret is missing
+        run: *check-secrets
+      - name: Link the cloud project
+        run: supabase link --project-ref "$SUPABASE_PROJECT_ID"
+      # --yes: the CLI never applies hosted changes from a non-interactive shell without it.
+      - name: Apply migrations
+        run: supabase db push --remote --yes
+      # Hosted default privileges can re-grant what a migration revoked, so check the result.
+      # A read-only query, not `supabase test db --remote`: that installs and drops pgTAP on the
+      # cloud database and inserts fixture users, which a deploy step must not do.
+      - name: Check cloud privileges are still locked down
+        run: ./scripts/check-db-privileges.sh --remote
