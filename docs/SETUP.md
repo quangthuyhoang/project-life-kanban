@@ -34,6 +34,19 @@ The local Supabase stack runs in Docker and is configured in `supabase/config.to
 - Sign in locally: enter any email on the sign-in page, then open the magic link from the local inbox. No Google credentials are needed; Google sign-in is production only.
 - `supabase db reset` rebuilds the database from migrations plus `supabase/seed.sql`.
 
+## Database changes
+Migrations are the only way the cloud schema changes. `.github/workflows/db-migrate.yml` applies them.
+
+1. **Write the migration:** `supabase migration new <name>`, then edit the new file in `supabase/migrations/`. Never edit a migration that is already on `main`; fix it with a new one.
+2. **Test locally:** `supabase db reset && supabase test db`.
+3. **Regenerate types:** `make types`, and commit the result with the migration. CI fails the PR if they're stale.
+4. **Open a PR.** The **DB migrate / plan** job runs `supabase db push --remote --dry-run` against the cloud project and writes the migrations it would apply to the run's **Summary** page.
+5. **Merge.** On `main`, the **DB migrate / apply** job runs `supabase db push --remote --yes`, then runs `supabase/checks/privileges.sql` read-only. That check fails the run if `anon` can execute any `public` function, if `anon` or `authenticated` holds a write grant on a `public` table, or if a `public` table has RLS off. Re-running the job when nothing is pending changes nothing. To run it by hand: Actions → **DB migrate** → **Run workflow** on `main`.
+
+The workflow reads the **repository** secrets `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD` and `SUPABASE_PROJECT_ID` (issue #1). Store them as repository secrets, not `home` environment secrets: the PR plan job doesn't use the environment. Until they're set, both jobs stop at "Fail if a secret is missing". PRs from forks get no secrets, so their plan job stops there too. The apply job runs in the `home` environment; to require approval before each apply, add required reviewers to it (Settings → Environments → `home`).
+
+If the apply step fails, the log names the migration that failed. Fix forward with a new migration. If only the privilege check fails, write a migration that revokes the grant it names.
+
 ## Run the API in Docker
 ```bash
 cp api/.env.example api/.env   # leave SUPABASE_DB_URL at 127.0.0.1: `make dev-api` and pytest read the same file
