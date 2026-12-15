@@ -1,4 +1,6 @@
 # Runs the API container; Tailscale Funnel proxies to the localhost port (see docs/ARCHITECTURE.md §13).
+# Fixed project name so container names don't depend on the checkout folder's name.
+name: project-life-kanban
 services:
   api:
     build: ./api
