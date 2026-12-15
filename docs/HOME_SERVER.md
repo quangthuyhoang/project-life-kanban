@@ -48,9 +48,9 @@ How to run the API on the home Mac with Docker and expose it with Tailscale Funn
    docker compose exec api python -c "import os, urllib.request; print(urllib.request.urlopen(os.environ['SUPABASE_URL'] + '/auth/v1/.well-known/jwks.json', timeout=5).read().decode())"
    ```
    Expect JSON with a `keys` list. A `403` means the user agent is blocked; open an issue.
-4. **A signed-in call works** (`/health` alone doesn't test auth). Sign in on the live site, then in the browser's developer console run `JSON.parse(localStorage.getItem('life-kanban-auth')).access_token` and copy the token. Then, so the token stays out of your shell history:
+4. **A signed-in call works** (`/health` alone doesn't test auth). Sign in on the live site, then in the browser's developer console run `JSON.parse(localStorage.getItem('life-kanban-auth')).access_token` and copy the token. Then, so the token stays out of your shell history, run the block below: paste the token and press Enter (nothing is shown).
    ```bash
-   read -rs TOKEN   # paste the token, press Enter
+   read -rs TOKEN
    curl -sS -H "Authorization: Bearer $TOKEN" https://<machine>.<tailnet>.ts.net/api/me; echo
    unset TOKEN
    ```
@@ -75,7 +75,7 @@ How to run the API on the home Mac with Docker and expose it with Tailscale Funn
 - Only port 8000 is exposed, and only through Funnel: Docker binds it to `127.0.0.1`, so nothing on your network can reach it directly. Don't add router port forwarding.
 - Every route requires a Supabase sign-in token, an OAuth token or a valid webhook signature, except `/health`, which reveals only status, environment and version.
 - `/docs`, `/redoc` and `/openapi.json` are off when `APP_ENV=home`.
-- Requests arrive through the Funnel proxy, so the API trusts forwarded headers. Never use the leftmost `X-Forwarded-For` value for per-IP logic such as rate limits: a client can set it to anything.
+- Requests arrive through the Funnel proxy, so the API trusts forwarded headers. Never use the leftmost `X-Forwarded-For` value for per-IP logic such as rate limits: a client can set it to anything. This includes `request.client.host`, which uvicorn fills from that header because the container trusts forwarded headers from any address (`--forwarded-allow-ips "*"`).
 - Secrets live only in `api/.env` on this Mac.
 
 ## Rehearse on a dev machine

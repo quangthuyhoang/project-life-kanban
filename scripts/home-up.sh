@@ -7,7 +7,9 @@ HEALTH_URL="http://127.0.0.1:8000/health"
 HEALTH_TIMEOUT_SECONDS=60
 FUNNEL_PORT=8000
 
-cd "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+# Assigned separately so set -e aborts if git fails; inside `cd "$(...)"` the failure is ignored.
+repo_root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
+cd "$repo_root"
 
 if [[ ! -f api/.env ]]; then
   echo "error: api/.env is missing. Create it, then fill in the home values:" >&2
