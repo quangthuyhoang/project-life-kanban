@@ -67,6 +67,23 @@ Every variable is also listed in the matching `.env.example`. Never commit real 
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | `web/.env.local` | `sb_publishable_...` | Publishable key (or legacy anon key) from `supabase status`. Safe for the browser. |
 | `VITE_API_BASE_URL` | `web/.env.local` | `http://127.0.0.1:8000` | FastAPI base URL that all writes go through |
 
+## Deploying the web app
+`.github/workflows/web-deploy.yml` builds `web/` and deploys it to GitHub Pages at https://quangthuyhoang.github.io/project-life-kanban/.
+
+- **Deploy:** merge a PR that touches `web/**` (or the workflow) into `main`, or run it by hand: Actions → **Web deploy** → **Run workflow** on `main`.
+- **Build config:** the build reads three **repository variables**. Use variables, not secrets: the values are compiled into the public bundle. Change them under Settings → Secrets and variables → Actions → **Variables**, then run the workflow by hand. Changing a variable doesn't trigger a deploy by itself.
+
+  | Variable | Value |
+  |---|---|
+  | `VITE_SUPABASE_URL` | `https://<ref>.supabase.co` |
+  | `VITE_SUPABASE_PUBLISHABLE_KEY` | The cloud project's publishable key (`sb_publishable_...`) |
+  | `VITE_API_BASE_URL` | The Funnel URL, `https://<machine>.<tailnet>.ts.net`, no trailing slash ([`HOME_SERVER.md`](HOME_SERVER.md)) |
+
+  The first step fails the run if any of them is empty, or if a URL doesn't start with `https://`, since the site is served over https and browsers block http calls from it.
+- **Deep links** such as `/project-life-kanban/settings` work because the build copies `index.html` to `404.html`.
+- **Updates:** an installed app picks up the new version through its update prompt.
+- **Pages source** must be **GitHub Actions** (Settings → Pages), and Google sign-in needs `https://quangthuyhoang.github.io/project-life-kanban/**` in the Supabase Auth redirect URLs (issue #1).
+
 ## Cloud setup
 Accounts, keys and repo settings (Supabase project, Google OAuth client, GitHub secrets, Pages, Tailscale) are a human checklist: see issue [#1](https://github.com/quangthuyhoang/project-life-kanban/issues/1).
 
