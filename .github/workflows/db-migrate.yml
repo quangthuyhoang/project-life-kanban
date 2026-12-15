@@ -68,7 +68,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   apply:
-    if: github.event_name != 'pull_request'
+    # Only main's migrations may reach the cloud; workflow_dispatch can otherwise run from any branch.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The environment lets the owner add required reviewers later; no rules are set today.
@@ -99,6 +100,12 @@ jobs:
         run: |
           violations="$(supabase db query --remote --read-only --agent no --output-format json \
             -f supabase/checks/privileges.sql)"
+          # Fail closed: empty output or `null` would otherwise count as zero violations.
+          if ! jq -e 'type == "array"' <<<"$violations" >/dev/null; then
+            echo "::error title=Privilege check failed::unexpected output from supabase db query"
+            echo "$violations"
+            exit 1
+          fi
           count="$(jq length <<<"$violations")"
           if ((count > 0)); then
             echo "::error title=Privilege check failed::$count violation(s); see the log."
