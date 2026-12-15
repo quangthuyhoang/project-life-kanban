@@ -27,6 +27,7 @@ docs/                ARCHITECTURE.md · ROADMAP.md
 ## Docs
 - [Architecture](docs/ARCHITECTURE.md): design, data model, sync, Claude connector, security
 - [Roadmap](docs/ROADMAP.md): MVP phases with exit tests
+- [Home server](docs/HOME_SERVER.md): run the API on the home computer with Docker and Tailscale Funnel
 
 ## Local development
 Full setup, prerequisites and environment variables: [docs/SETUP.md](docs/SETUP.md).
