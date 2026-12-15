@@ -341,7 +341,7 @@ The worker runs **in-process** as an asyncio task. That's fine for one machine, 
 |---|---|---|
 | `ci.yml` | every PR / push | web: `vue-tsc`, ESLint, Vitest · api: Ruff, Pyright, pytest · db: `supabase test db` · generated types up to date |
 | `web-deploy.yml` | push to `main` touching `web/**` | build → `actions/deploy-pages` |
-| `db-migrate.yml` | push to `main` touching `supabase/migrations/**` | `supabase db push` |
+| `db-migrate.yml` | PR or push to `main` touching `supabase/migrations/**` or `supabase/checks/**`; manual (main only) | PR: `db push --dry-run` plan in the job summary · main: `db push`, then a read-only privilege check (`scripts/check-db-privileges.sh`), in environment `home` |
 | *(home API)* | manual | `scripts/home-up.sh`: `git pull` → `docker compose up -d --build` |
 
 **Home server requirements:**

@@ -45,6 +45,7 @@ jobs:
               - '.editorconfig'
               - 'web/package-lock.json'
               - 'scripts/gen-types.sh'
+              - 'scripts/check-db-privileges.sh'
               - '.github/workflows/ci.yml'
 
   web:
@@ -146,6 +147,8 @@ jobs:
       # Keep Postgres, Auth (gotrue), Kong and PostgREST: the API db tests sign in through GoTrue.
       - run: supabase start -x realtime,storage-api,imgproxy,mailpit,studio,edge-runtime,logflare,vector,supavisor
       - run: supabase test db
+      - name: Privilege check against the local DB (same query the cloud apply runs)
+        run: ./scripts/check-db-privileges.sh
       - run: uv sync --frozen
         working-directory: api
       - run: npm ci
