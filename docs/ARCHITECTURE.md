@@ -129,6 +129,8 @@ All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UT
 | `integrations` | `id`, `project_id`, `provider` (`github`), `config` (jsonb: `repo`, `label_map`), `installation_id`, `cursor` (jsonb), `status`, `last_error` | One per linked repo. |
 | `webhook_deliveries` | `delivery_id` (PK), `event`, `received_at`, `processed_at`, `status` | Dedupe + debugging. |
 
+**Account deletion (decided in #37):** deleting a user removes their private Life Inbox and their invites. Everything else they authored (`projects.created_by`, `cards.created_by`, `comments.author_id`, `card_events.actor_id`, `project_members.added_by`) is set to null and shown as "Deleted user". A user who is the **only owner** of a shared project can't be deleted (`restrict_violation`, with the project ids in the error detail) until they promote another member to owner or delete the project. A delete-account UI and API service come later.
+
 **`external_ref` formats:** `gh:<owner>/<repo>#<n>` · `gmail:<threadId>` · `gcal:<eventId>`
 
 **Default column templates**
