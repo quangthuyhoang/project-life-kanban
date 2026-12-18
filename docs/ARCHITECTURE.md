@@ -384,7 +384,7 @@ The worker runs **in-process** as an asyncio task. That's fine for one machine, 
 
 > Every weekday at ~6:40 AM America/Chicago (the home server must be awake). Use the Gmail, Google Calendar and **Life Kanban** connectors.
 > 1. `list_answers` since your last run and act on my answers (move, complete, or update cards).
-> 2. Gmail, last 24 h: threads that need a reply, decision, payment, signature or deadline from me. Skip newsletters, receipts and automated notifications. For each one, `upsert_card` in my Life Inbox (`external_ref = gmail:<threadId>`). Title = the action ("Reply to Dana re: invoice"). Body = sender, subject, 1–2 line summary, link. `critical = true` with a reason if the deadline is ≤ 48 h or it's from a key client/partner.
+> 2. Gmail, last 24 h: start with `label:needs-me` (set by Gmail filters, so you don't read mail a rule already handled), then check unlabeled threads from the last 24 h. Threads that need a reply, decision, payment, signature or deadline from me. Skip newsletters, receipts and automated notifications. For each one, `upsert_card` in my Life Inbox (`external_ref = gmail:<threadId>`). Title = the action ("Reply to Dana re: invoice"). Body = sender, subject, 1–2 line summary, link. `critical = true` with a reason if the deadline is ≤ 48 h or it's from a key client/partner.
 > 3. Calendar, today + tomorrow: events needing prep, travel or an RSVP → `upsert_card` (`gcal:<eventId>`, `due_at` = start).
 > 4. Never create duplicates: update existing cards. Never delete anything, send email, or accept or decline invites.
 > 5. If unsure whether something matters, create the card and `ask_question` with 2–3 options.
