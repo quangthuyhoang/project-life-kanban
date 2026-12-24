@@ -1,5 +1,6 @@
--- Account deletion policy (#37): authorship survives as "Deleted user", and a user who is the only
--- owner of a shared project can't be deleted until they transfer ownership or delete the project.
+-- Account deletion policy (#37): authorship in shared projects survives as "Deleted user", projects with
+-- no other members go with the account, and the only owner of a shared project can't be deleted until
+-- they transfer ownership or delete the project.
 
 -- ---------------------------------------------------------------------------
 -- 1. Authorship columns keep their rows when the author is deleted (set null)
@@ -40,10 +41,12 @@ alter table public.project_invites
   foreign key (created_by) references public.profiles (id) on delete cascade;
 
 -- ---------------------------------------------------------------------------
--- 2. Block deleting the sole owner of a shared project
+-- 2. Settle the user's projects before the account goes away
 -- ---------------------------------------------------------------------------
 
-create function public.prevent_deleting_sole_owner()
+-- A project with no other members is deleted, like the Life Inbox: nobody else can see it, so keeping
+-- it would only leave an orphan. A project shared with others needs another owner first.
+create function public.settle_projects_before_user_delete()
 returns trigger
 language plpgsql
 security definer
@@ -52,13 +55,32 @@ as $$
 declare
   v_project_ids uuid[];
 begin
-  select array_agg(m.project_id)
+  -- Hold the user's projects until commit, so nobody joins one just before it is deleted and two
+  -- co-owners can't both leave at once. Locking in id order keeps parallel deletions from deadlocking.
+  perform p.id
+  from public.projects p
+  join public.project_members m on m.project_id = p.id
+  where m.user_id = old.id
+  order by p.id
+  for update of p;
+
+  delete from public.projects p
+  using public.project_members m
+  where m.project_id = p.id
+    and m.user_id = old.id
+    and not exists (
+      select 1
+      from public.project_members other
+      where other.project_id = p.id
+        and other.user_id <> old.id
+    );
+
+  -- Every project left has other members. Raising here also undoes the deletes above.
+  select array_agg(m.project_id order by m.project_id)
   into v_project_ids
   from public.project_members m
-  join public.projects p on p.id = m.project_id
   where m.user_id = old.id
     and m.role = 'owner'
-    and not p.is_private_inbox
     and not exists (
       select 1
       from public.project_members other
@@ -78,8 +100,8 @@ begin
 end;
 $$;
 
-create trigger on_profile_deleting_check_owned_projects
+create trigger on_profile_deleting_settle_projects
   before delete on public.profiles
-  for each row execute function public.prevent_deleting_sole_owner();
+  for each row execute function public.settle_projects_before_user_delete();
 
-revoke execute on function public.prevent_deleting_sole_owner() from public, anon, authenticated;
+revoke execute on function public.settle_projects_before_user_delete() from public, anon, authenticated;
