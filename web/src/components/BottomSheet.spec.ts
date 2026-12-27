@@ -1,7 +1,8 @@
 // Tests for BottomSheet: opening, every way of closing, focus, label and scroll lock.
 // jsdom has no showModal()/close(), so they are stubbed here. The stub cannot show that focus stays
 // trapped, that the page behind is inert, or that Esc fires `cancel`: that is the browser's job.
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { defineComponent, ref } from 'vue'
 import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
 import BottomSheet from '@/components/BottomSheet.vue'
 
@@ -28,11 +29,31 @@ afterEach(() => {
 
 const nextTask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve))
 
+function addButton(): HTMLButtonElement {
+  const button = document.createElement('button')
+  document.body.append(button)
+  return button
+}
+
 function addOpener(): HTMLButtonElement {
-  const opener = document.createElement('button')
-  document.body.append(opener)
+  const opener = addButton()
   opener.focus()
   return opener
+}
+
+// Two sheets where the first hands over to the second, in either template order.
+function mountPair(isSecondFirst: boolean) {
+  const first = `<BottomSheet v-model:open="a" title="Card">
+    <button id="move" @click="a = false; b = true">Move to</button>
+  </BottomSheet>`
+  const second = '<BottomSheet v-model:open="b" title="Move">Columns</BottomSheet>'
+  const Pair = defineComponent({
+    components: { BottomSheet },
+    setup: () => ({ a: ref(false), b: ref(false) }),
+    template: `<button id="card" @click="a = true">Card</button>
+      ${isSecondFirst ? second + first : first + second}`,
+  })
+  return mount(Pair, { attachTo: document.body })
 }
 
 function mountSheet(open: boolean, slots: Record<string, string> = {}) {
@@ -197,4 +218,56 @@ describe('BottomSheet', () => {
     await second.setProps({ open: false })
     expect(scrollLock()).toBe('')
   })
+
+  // A scripted click doesn't focus the button, which is what a tap does in Safari.
+  it('returns focus to an opener that was clicked but never focused', async () => {
+    const opener = addButton()
+    opener.innerHTML = '<span>Card</span>'
+    const wrapper = mountSheet(false)
+    opener.querySelector('span')?.click()
+    expect(document.activeElement).toBe(document.body)
+    await wrapper.setProps({ open: true })
+    await closeButton(wrapper).trigger('click')
+    await expectClosedByUser(wrapper, opener)
+  })
+
+  it.each([
+    ['the click was not recent', 1000, false],
+    ['something else was clicked since', 0, true],
+  ])('does not move focus to an old click when %s', async (_name, wait, isClickedAway) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const opener = addButton()
+    const wrapper = mountSheet(false)
+    opener.click()
+    vi.advanceTimersByTime(wait)
+    if (isClickedAway) document.body.click()
+    vi.useRealTimers()
+    await wrapper.setProps({ open: true })
+    await wrapper.setProps({ open: false })
+    expect(document.activeElement).not.toBe(opener)
+  })
+
+  it.each([
+    ['before', true],
+    ['after', false],
+  ])(
+    'hands focus back to the first opener when the second sheet comes %s the first',
+    async (_order, isSecondFirst) => {
+      const wrapper = mountPair(isSecondFirst)
+      const card = wrapper.get<HTMLButtonElement>('#card')
+      card.element.click()
+      await wrapper.vm.$nextTick()
+      const move = wrapper.get<HTMLButtonElement>('#move')
+      await move.trigger('click')
+      await nextTask()
+      expect(scrollLock()).toBe('hidden')
+      const open = wrapper.findAll('dialog').filter((dialog) => dialog.element.open)
+      expect(open).toHaveLength(1)
+      expect(open[0]?.element.contains(document.activeElement)).toBe(true)
+      await open[0]?.get('button[aria-label="Close"]').trigger('click')
+      await nextTask()
+      expect(document.activeElement).toBe(card.element)
+      expect(scrollLock()).toBe('')
+    },
+  )
 })

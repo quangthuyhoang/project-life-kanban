@@ -1,5 +1,38 @@
+<script lang="ts">
+// Modal sheet on a native <dialog>: slides up on phones, centred from md. One open at a time, but
+// one sheet may hand over to another: the second returns focus to where the first was opened from.
+
+// Safari doesn't focus a button that is clicked or tapped, so remember it ourselves. It is forgotten
+// after a moment: a sheet opened later by code must not jump focus, nor keep the element alive.
+const RECENT_CLICK_MS = 1000
+const CONTROLS = 'button, a[href], input, select, textarea, summary, [tabindex]'
+
+let clicked: HTMLElement | null = null
+let forgetTimer: ReturnType<typeof setTimeout> | undefined
+
+document.addEventListener(
+  'click',
+  (event) => {
+    clearTimeout(forgetTimer)
+    clicked = event.target instanceof Element ? event.target.closest<HTMLElement>(CONTROLS) : null
+    forgetTimer = setTimeout(() => (clicked = null), RECENT_CLICK_MS)
+  },
+  true,
+)
+
+/** Where focus should go back to for a sheet opening now. */
+function currentControl(): HTMLElement | null {
+  const active = document.activeElement
+  // Nothing useful is focused if it is the body, or merely a container of what was clicked.
+  if (clicked && (!active || active === document.body || active.contains(clicked))) return clicked
+  return active instanceof HTMLElement ? active : null
+}
+
+/** Openers of the sheets now showing, for a sheet that takes over from one of them. */
+const openers = new WeakMap<Element, HTMLElement | null>()
+</script>
+
 <script setup lang="ts">
-// Modal sheet on a native <dialog>: slides up on phones, centred from md. One open at a time.
 import { onBeforeUnmount, onMounted, useId, useTemplateRef, watch } from 'vue'
 
 defineProps<{ title: string }>()
@@ -16,7 +49,10 @@ let isBackdropPress = false
 function show(): void {
   const element = dialog.value
   if (!element || element.open) return
-  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  // A sheet still open here is handing over to this one, and whatever was clicked in it is going.
+  const previous = document.querySelector('dialog[open]')
+  opener = (previous && openers.get(previous)) ?? currentControl()
+  openers.set(element, opener)
   element.showModal()
   isShowing = true
   document.documentElement.style.overflow = 'hidden'
@@ -28,9 +64,12 @@ function show(): void {
 function release(): void {
   if (!isShowing) return
   isShowing = false
-  // Another sheet may have opened in the same update; leave its scroll lock alone.
-  if (!document.querySelector('dialog[open]')) document.documentElement.style.overflow = ''
-  if (opener?.isConnected) opener.focus()
+  if (dialog.value) openers.delete(dialog.value)
+  // Another sheet may have taken over in the same update; leave the scroll lock and focus to it.
+  if (!document.querySelector('dialog[open]')) {
+    document.documentElement.style.overflow = ''
+    if (opener?.isConnected) opener.focus()
+  }
   opener = null
 }
 

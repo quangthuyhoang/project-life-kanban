@@ -40,7 +40,8 @@ const hasBadges = computed(
 <template>
   <!-- Spans, so the badges stay valid inside a card that is a button or link. -->
   <span v-if="hasBadges" class="flex flex-wrap gap-1">
-    <span v-if="due" data-badge="due" :class="[BADGE, DUE_CLASSES[due.urgency]]">
+    <!-- relative: keeps the absolutely positioned sr-only text inside scrolling containers. -->
+    <span v-if="due" data-badge="due" :class="['relative', BADGE, DUE_CLASSES[due.urgency]]">
       <span class="sr-only">Due: </span>{{ due.label }}
     </span>
     <span v-if="critical" data-badge="critical" :class="[BADGE, DANGER]">
