@@ -349,6 +349,20 @@ async def test_completing_a_completed_card_ignores_a_stale_version(
     assert await kinds(db_session, card) == ["created"]
 
 
+async def test_completing_an_open_card_with_a_stale_version_is_a_conflict(
+    db_session: AsyncSession, board: Board
+) -> None:
+    card = await make_card(db_session, board)
+    await update(db_session, board.owner, card, title="newer")
+
+    with pytest.raises(ConflictError) as error:
+        await cards.complete_card(
+            db_session, user_id=board.owner, origin=EventOrigin.USER, card_id=card.id, version=1
+        )
+
+    assert (error.value.code, error.value.current_version) == ("version_conflict", 2)
+
+
 async def test_complete_without_a_done_column_is_a_conflict(
     db_session: AsyncSession, board: Board
 ) -> None:

@@ -10,12 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.db import create_session_factory
-from app.errors import ConflictError
+from app.errors import ConflictError, ForbiddenError
 from app.main import create_app
 from app.models.card import Card
-from app.models.enums import EventOrigin
+from app.models.enums import EventOrigin, MemberRole
+from app.models.project import ProjectMember
 from app.schemas.cards import CardUpdate
 from app.services import cards
+from app.services.locks import lock_project
 from tests.conftest import FakeJwkClient, TokenMinter
 from tests.factories import Board, card_events, make_board, make_card, titles_in_order
 
@@ -104,6 +106,57 @@ async def test_two_moves_into_a_crowded_column_serialise(sessions: Sessions, boa
     async with sessions() as session:
         # c's move renumbered a, c, b to 1000, 2000, 3000 before d asked for position 1.
         assert await titles_in_order(session, target) == ["d", "a", "c", "b"]
+
+
+async def test_member_demoted_while_their_write_waits_is_refused(
+    sessions: Sessions, board: Board
+) -> None:
+    async with sessions.begin() as session:
+        card = await make_card(session, board)
+    editor = board.users[MemberRole.EDITOR]
+
+    async def editor_write() -> None:
+        async with sessions.begin() as session:
+            data = CardUpdate.model_validate({"version": card.version, "title": "too late"})
+            await cards.update_card(
+                session, user_id=editor, origin=EventOrigin.USER, card_id=card.id, data=data
+            )
+
+    async with sessions.begin() as demotion:
+        await lock_project(demotion, board.project_id, board.owner)
+        member = await demotion.get_one(ProjectMember, (board.project_id, editor))
+        member.role = MemberRole.VIEWER
+        await demotion.flush()
+        write = asyncio.create_task(editor_write())
+        done, _ = await asyncio.wait({write}, timeout=BLOCKED_AFTER_SECONDS)
+        assert not done
+
+    with pytest.raises(ForbiddenError):
+        await write
+
+
+async def test_completion_over_http_is_committed(
+    sessions: Sessions, board: Board, jwk_client: FakeJwkClient, mint_token: TokenMinter
+) -> None:
+    async with sessions.begin() as session:
+        card = await make_card(session, board)
+    app = create_app()
+    headers = {"Authorization": f"Bearer {mint_token(user_id=board.owner)}"}
+
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        app.state.jwk_client = jwk_client
+        response = await client.post(
+            f"/api/cards/{card.id}/complete", json={"version": 1}, headers=headers
+        )
+
+    assert response.status_code == 200
+    async with sessions() as session:
+        saved = await session.get_one(Card, card.id)
+        assert (saved.column_id, saved.version) == (board.columns["done"], 2)
+        assert saved.completed_at is not None
 
 
 async def test_concurrent_requests_give_one_200_and_one_409_committed_before_responding(

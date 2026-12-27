@@ -105,6 +105,20 @@ async def test_error_bodies(
     assert (invalid.status_code, invalid.json()["detail"]["code"]) == (422, "invalid_column")
 
 
+async def test_update_rejects_an_assignee_who_is_not_a_member(
+    client: AsyncClient, db_session: AsyncSession, board: Board, mint_token: TokenMinter
+) -> None:
+    card = await saved_card(db_session, board)
+
+    response = await client.patch(
+        f"/api/cards/{card.id}",
+        json={"version": 1, "assignee_id": str(board.outsider)},
+        headers=auth(mint_token, board.owner),
+    )
+
+    assert (response.status_code, response.json()["detail"]["code"]) == (422, "invalid_assignee")
+
+
 async def test_null_clears_a_field_and_absent_leaves_it(
     client: AsyncClient, db_session: AsyncSession, board: Board, mint_token: TokenMinter
 ) -> None:

@@ -13,6 +13,7 @@ def captured_connect_args(monkeypatch: pytest.MonkeyPatch, url: str) -> dict[str
         captured.update(kwargs)
 
     monkeypatch.setattr(db, "create_async_engine", fake_create_async_engine)
+    monkeypatch.setattr(db, "redact_errors", lambda _engine: None)
     db.create_engine(Settings(supabase_db_url=url))
     connect_args = captured["connect_args"]
     assert isinstance(connect_args, dict)

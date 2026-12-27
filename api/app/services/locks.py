@@ -1,4 +1,4 @@
-"""The lock every board write takes first, so concurrent writes cannot deadlock."""
+"""The lock every board write takes first, so board writes cannot deadlock each other."""
 
 from uuid import UUID
 
@@ -14,8 +14,10 @@ async def lock_project(session: AsyncSession, project_id: UUID, user_id: UUID) -
     """Lock the project until commit for one of its members, and return their role.
 
     Lock order is always project, then cards. Serialising writes per project means two moves
-    that renumber a column can never wait on each other's rows. Non-members get None and lock
-    nothing. The role is read after the lock, so it is current even if this call had to wait.
+    that renumber a column can never wait on each other's rows. Account deletion locks in
+    another order (profile, then project) and can still deadlock with a write. Non-members get
+    None and lock nothing. The role is read after the lock, so it is current even if this call
+    had to wait.
     """
     is_member = exists().where(
         ProjectMember.project_id == Project.id, ProjectMember.user_id == user_id
