@@ -6,6 +6,10 @@ import { useAuthStore } from '@/stores/auth'
 declare module 'vue-router' {
   interface RouteMeta {
     requiresAuth?: boolean
+    /** The screen fills the viewport and scrolls its own areas (on tall enough viewports). */
+    isFullHeight?: boolean
+    /** The tab to mark for a screen that sits below it. */
+    parentTab?: '/projects'
   }
 }
 
@@ -13,6 +17,9 @@ declare module 'vue-router' {
 export function createAppRouter(history: RouterHistory): Router {
   const router = createRouter({
     history,
+    // Screens scroll the window, which keeps its offset across routes. A query or hash change stays
+    // on the same screen, so it must not move.
+    scrollBehavior: (to, from, saved) => (to.path === from.path ? false : (saved ?? { top: 0 })),
     routes: [
       { path: '/sign-in', name: 'sign-in', component: SignInView },
       {
@@ -32,6 +39,13 @@ export function createAppRouter(history: RouterHistory): Router {
         name: 'projects',
         component: () => import('@/views/ProjectsView.vue'),
         meta: { requiresAuth: true },
+      },
+      {
+        path: '/projects/:projectId',
+        name: 'board',
+        component: () => import('@/views/BoardView.vue'),
+        props: true,
+        meta: { requiresAuth: true, isFullHeight: true, parentTab: '/projects' },
       },
       {
         path: '/settings',

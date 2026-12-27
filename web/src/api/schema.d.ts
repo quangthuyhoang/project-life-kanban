@@ -4,6 +4,46 @@
  */
 
 export interface paths {
+  '/api/cards/{card_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    /**
+     * Update Card
+     * @description Edit or move a card.
+     */
+    patch: operations['update_card_api_cards__card_id__patch']
+    trace?: never
+  }
+  '/api/cards/{card_id}/complete': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Complete Card
+     * @description Move a card to the project's first done column.
+     */
+    post: operations['complete_card_api_cards__card_id__complete_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/me': {
     parameters: {
       query?: never
@@ -18,6 +58,26 @@ export interface paths {
     get: operations['read_me_api_me_get']
     put?: never
     post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/projects/{project_id}/cards': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Create Card
+     * @description Create a card in a project.
+     */
+    post: operations['create_card_api_projects__project_id__cards_post']
     delete?: never
     options?: never
     head?: never
@@ -49,6 +109,163 @@ export type webhooks = Record<string, never>
 export interface components {
   schemas: {
     /**
+     * CardComplete
+     * @description Body of POST /api/cards/{card_id}/complete.
+     */
+    CardComplete: {
+      /** Version */
+      version: number
+    }
+    /**
+     * CardCreate
+     * @description Body of POST /api/projects/{project_id}/cards.
+     */
+    CardCreate: {
+      /** Assignee Id */
+      assignee_id?: string | null
+      /** Body Md */
+      body_md?: string
+      /** Column Id */
+      column_id?: string | null
+      /** Critical */
+      critical?: boolean
+      /** Critical Reason */
+      critical_reason?: string | null
+      /** Due At */
+      due_at?: string | null
+      /** Position */
+      position?: number | null
+      /** Priority */
+      priority?: number
+      /** Start At */
+      start_at?: string | null
+      /** Title */
+      title: string
+    }
+    /**
+     * CardOut
+     * @description A full card.
+     */
+    CardOut: {
+      /** Assignee Id */
+      assignee_id: string | null
+      /** Body Md */
+      body_md: string
+      /**
+       * Column Id
+       * Format: uuid
+       */
+      column_id: string
+      /** Completed At */
+      completed_at: string | null
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string
+      /** Created By */
+      created_by: string | null
+      /** Critical */
+      critical: boolean
+      /** Critical Reason */
+      critical_reason: string | null
+      /** Due At */
+      due_at: string | null
+      /** External Ref */
+      external_ref: string | null
+      /** External Url */
+      external_url: string | null
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Position */
+      position: number
+      /** Priority */
+      priority: number
+      /**
+       * Project Id
+       * Format: uuid
+       */
+      project_id: string
+      source: components['schemas']['CardSource']
+      /** Start At */
+      start_at: string | null
+      /** Title */
+      title: string
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string
+      /** Version */
+      version: number
+    }
+    /**
+     * CardSource
+     * @description public.card_source
+     * @enum {string}
+     */
+    CardSource: 'manual' | 'github_issue' | 'gmail' | 'gcal' | 'claude'
+    /**
+     * CardUpdate
+     * @description Body of PATCH /api/cards/{card_id}: only the fields present are changed.
+     *
+     *     Read the changes with `model_dump(exclude_unset=True)`; null clears a nullable field.
+     */
+    CardUpdate: {
+      /** Assignee Id */
+      assignee_id?: string | null
+      /** Body Md */
+      body_md?: string
+      /**
+       * Column Id
+       * Format: uuid
+       */
+      column_id?: string
+      /** Critical */
+      critical?: boolean
+      /** Critical Reason */
+      critical_reason?: string | null
+      /** Due At */
+      due_at?: string | null
+      /** Position */
+      position?: number
+      /** Priority */
+      priority?: number
+      /** Start At */
+      start_at?: string | null
+      /** Title */
+      title?: string
+      /** Version */
+      version: number
+    }
+    /**
+     * ErrorDetail
+     * @description What went wrong, safe to show to the user.
+     */
+    ErrorDetail: {
+      /** Code */
+      code: string
+      /** Current Version */
+      current_version?: number
+      /** Message */
+      message: string
+    }
+    /**
+     * ErrorResponse
+     * @description `{"detail": {...}}`, matching the shape FastAPI uses for its own errors.
+     */
+    ErrorResponse: {
+      detail: components['schemas']['ErrorDetail']
+    }
+    /** HTTPValidationError */
+    HTTPValidationError: {
+      /** Detail */
+      detail?: components['schemas']['ValidationError'][]
+    }
+    /**
      * MeOut
      * @description The signed-in user's identity (from the token) and profile (from the database).
      */
@@ -67,6 +284,19 @@ export interface components {
       /** Timezone */
       timezone: string
     }
+    /** ValidationError */
+    ValidationError: {
+      /** Context */
+      ctx?: Record<string, never>
+      /** Input */
+      input?: unknown
+      /** Location */
+      loc: (string | number)[]
+      /** Message */
+      msg: string
+      /** Error Type */
+      type: string
+    }
   }
   responses: never
   parameters: never
@@ -76,6 +306,158 @@ export interface components {
 }
 export type $defs = Record<string, never>
 export interface operations {
+  update_card_api_cards__card_id__patch: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        card_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CardUpdate']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['CardOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  complete_card_api_cards__card_id__complete_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        card_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CardComplete']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['CardOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
   read_me_api_me_get: {
     parameters: {
       query?: never
@@ -107,6 +489,82 @@ export interface operations {
           [name: string]: unknown
         }
         content?: never
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  create_card_api_projects__project_id__cards_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CardCreate']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['CardOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
       }
       /** @description Token signing keys unreachable; retry, do not sign out */
       503: {

@@ -113,7 +113,7 @@ See §6.
 
 ## 5. Data model
 
-All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UTC); each user's `timezone` decides what "today" means.
+All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UTC); each user's `timezone` decides what "today" means. A `due_at` without a time is stored as 23:59 in the user's timezone and shown without a time.
 
 | Table | Key columns | Notes |
 |---|---|---|
@@ -270,18 +270,23 @@ Claude adds the custom connector → discovers `/.well-known/oauth-protected-res
 web/src/
   main.ts · router.ts
   api/          client.ts (writes → FastAPI) + generated API and DB types
-  stores/       auth · me · projects · serverStatus (board · today · realtime planned)
-  composables/  shared stateful logic (useXxx), e.g. Realtime subscriptions
-  lib/          pure helpers: dates/timezones, position midpoints
+  stores/       auth · me · projects · board · today · serverStatus (realtime planned)
+                appPinia.ts discards every store but auth and serverStatus when the user changes
+  composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
+                useRefreshOnResume, useCurrentColumn, useIsOverflowing, Realtime subscriptions
+  lib/          pure helpers: dates (dates/timezones), priority, position midpoints,
+                uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView · SettingsView
                 InviteAcceptView · ShareView · OAuthConsentView
   components/   KanbanColumn · CardItem · CardSheet (bottom sheet)
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
+                BottomSheet (shared modal sheet) · CardBadges (due, critical, priority)
+                PausedNotice · TodayItem
 ```
 
 **Mobile UX**
-- Board = horizontal snap-scroll, one column per screen width. Columns are tabs on top.
+- Board (`/projects/:projectId`) = horizontal snap-scroll, one column per screen width, with a row of column buttons on top. From `md` up the columns sit side by side. On viewports at least 32rem tall the board fills the screen and each column scrolls on its own; on shorter ones (landscape phones) the page scrolls.
 - Drag within a column (`vue-draggable-plus` / SortableJS, touch-friendly, long-press to start).
 - Moving across columns uses a **"Move to…" bottom sheet**, which is more reliable than dragging across columns on a phone. Desktop gets full drag-and-drop.
 
@@ -300,6 +305,7 @@ api/app/
   db.py            SQLAlchemy 2.0 async engine/session
   auth.py          verify Supabase JWT (JWKS) → CurrentUser
   permissions.py   role checks (single source of truth)
+  errors.py        domain errors raised by services (routers/errors.py maps them)
   models/          SQLAlchemy models (mirror SQL migrations)
   schemas/         Pydantic request/response models
   services/        projects · cards · today · invites · comments   ← all business logic
@@ -313,6 +319,10 @@ supabase/tests/    pgTAP (`supabase test db`): schema, signup defaults, RLS, tod
 api/Dockerfile     same image runs at home now, on Fly.io later
 ```
 
+**Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). Every card write locks the project row (`FOR NO KEY UPDATE`), then the card (`FOR UPDATE`), then compares `version`. That order serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first. Account deletion locks the profile before the project, so it can deadlock with a card write (Postgres aborts one side, nothing is corrupted); whatever deletes accounts must retry on `40P01`. After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
+
+**Errors.** Domain errors map to 404 (missing, or caller not a member), 403, 409 and 422 with the body `{"detail": {"code": "<snake_case>", "message": "<safe text>"}}`; `version_conflict` also carries `current_version`. Request-shape errors keep FastAPI's own 422 body, where `detail` is a list.
+
 The worker runs **in-process** as an asyncio task. That's fine for one machine, and `SKIP LOCKED` keeps it safe if we ever run two.
 
 ---
@@ -323,7 +333,7 @@ The worker runs **in-process** as an asyncio task. That's fine for one machine, 
 - RLS on every table, tested with pgTAP (`supabase test db`) locally and in CI.
 - **Reads need a grant as well as a policy.** Hosted Supabase no longer grants `SELECT` on new tables, so a migration that adds a client-readable table must `grant select … to authenticated`. `anon` gets none.
 - **Funnel exposes only the API port.** Every route requires a Supabase JWT, an OAuth token or a valid webhook signature, except `/health`, the one unauthenticated route: it returns 200 `{status, db, env, version}`, or 503 with `db: "error"` when the database is unreachable. FastAPI `/docs` is disabled outside local dev.
-- Auth status codes: 401 = bad or missing token; 503 = the server cannot verify right now (JWKS unreachable). Clients must not sign out on 503. Client behaviour on 401: refresh the session once and retry; if the refresh is `invalid`, sign out; if the retry still gets 401 after a good refresh, the server rejected a session GoTrue just confirmed (wrong `SUPABASE_URL`, signing-key or issuer/audience mismatch), so the client treats the server as degraded and does not sign out. That state is sticky (`isSessionRejected` in the server-status store): `/health` 200 never clears it, only a successful authenticated call does, and Phase 1 writes must treat it as read-only. Issuer mismatches and JWKS failures are logged at WARNING (never the token); startup warns when a non-local env points at a loopback `SUPABASE_URL`.
+- Auth status codes: 401 = bad or missing token; 503 = the server cannot verify right now (JWKS unreachable). Clients must not sign out on 503. Client behaviour on 401: refresh the session once and retry; if the refresh is `invalid`, sign out; if the retry still gets 401 after a good refresh, the server rejected a session GoTrue just confirmed (wrong `SUPABASE_URL`, signing-key or issuer/audience mismatch), so the client treats the server as degraded and does not sign out. That state is sticky (`isSessionRejected` in the server-status store): `/health` 200 never clears it, only a successful authenticated call does, and Phase 1 writes must treat it as read-only. Issuer mismatches and JWKS failures are logged at WARNING (never the token); startup warns when a non-local env points at a loopback `SUPABASE_URL`. The web client binds each authenticated request to the user who started it: once someone else (or nobody) is signed in it sends, refreshes and retries nothing, leaves the server status alone and rejects a failed request with `UserChangedError`.
 - GitHub webhooks: verify `X-Hub-Signature-256` over the raw body.
 - CORS allows only the github.io origin (+ localhost in dev).
 - Invite tokens: 32 random bytes, hashed at rest, expiring, revocable, use-counted.

@@ -15,7 +15,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from app.config import get_settings
 from app.db import create_engine
@@ -107,6 +107,20 @@ async def db_connection(db_engine: AsyncEngine) -> AsyncIterator[AsyncConnection
         transaction = await connection.begin()
         yield connection
         await transaction.rollback()
+
+
+def savepoint_session(connection: AsyncConnection) -> AsyncSession:
+    """A session whose commits only release savepoints inside the connection's transaction."""
+    return AsyncSession(
+        bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    )
+
+
+@pytest.fixture
+async def db_session(db_connection: AsyncConnection) -> AsyncIterator[AsyncSession]:
+    """A session on the rolled-back connection, so tests leave no rows behind."""
+    async with savepoint_session(db_connection) as session:
+        yield session
 
 
 @pytest.fixture

@@ -1,6 +1,9 @@
 /* Global styles: Tailwind, system fonts, light/dark color scheme. */
 @import 'tailwindcss';
 
+/* Tall enough for a screen with fixed chrome and its own scroll areas; a landscape phone is not. */
+@custom-variant tall (@media (min-height: 32rem));
+
 :root {
   color-scheme: light dark;
   font-family:
@@ -20,4 +23,9 @@
   --color-accent-dark: #93c5fd;
   --color-warning-surface: #fef3c7;
   --color-warning-surface-dark: #451a03;
+  /* Overdue and critical badges; each text/surface pair meets WCAG AA. */
+  --color-danger-surface: #fee2e2;
+  --color-danger-surface-dark: #450a0a;
+  --color-danger-text: #991b1b;
+  --color-danger-text-dark: #fecaca;
 }

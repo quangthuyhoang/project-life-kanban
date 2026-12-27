@@ -9,6 +9,12 @@ import { readStoredSession } from '@/lib/storedSession'
 /** Result of an auth action; views show `error` instead of catching exceptions. */
 export type AuthResult = { readonly ok: true } | { readonly ok: false; readonly error: string }
 
+/** The live session's access token and whose it is, or why there is none. */
+export type Credentials =
+  | { readonly status: 'ok'; readonly token: string; readonly userId: string }
+  | { readonly status: 'none' }
+  | { readonly status: 'network' }
+
 /** Outcome of a forced token refresh. */
 export type RefreshResult =
   | { readonly status: 'ok'; readonly token: string }
@@ -101,10 +107,15 @@ export const useAuthStore = defineStore('auth', () => {
     return initPromise
   }
 
-  /** Current token from supabase-js (refreshes if expired); a cached value could be stale. */
-  async function getAccessToken(): Promise<string | null> {
+  /**
+   * Read from supabase-js (which refreshes an expired token), not from `session`: a cached value
+   * could be stale, and another tab may have signed in before this one has heard of it.
+   */
+  async function getCredentials(): Promise<Credentials> {
     const { data, error } = await supabase.auth.getSession()
-    return error ? null : (data.session?.access_token ?? null)
+    if (error) return { status: isAuthRetryableFetchError(error) ? 'network' : 'none' }
+    if (!data.session) return { status: 'none' }
+    return { status: 'ok', token: data.session.access_token, userId: data.session.user.id }
   }
 
   /** Forces a refresh after a 401; 'network' means we could not tell, so the user stays signed in. */
@@ -146,7 +157,7 @@ export const useAuthStore = defineStore('auth', () => {
     user,
     ready,
     isSignedIn,
-    getAccessToken,
+    getCredentials,
     refreshAccessToken,
     init,
     signInWithGoogle,

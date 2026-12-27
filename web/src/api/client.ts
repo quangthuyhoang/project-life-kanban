@@ -1,4 +1,6 @@
 // The single HTTP client for FastAPI: bearer auth, 401 refresh-and-retry, error mapping, /health.
+// An authenticated request is bound to the user who started it: it is never sent, retried or
+// recorded in the server status once somebody else (or nobody) is signed in.
 import { config } from '@/config'
 import { router } from '@/router'
 import { useAuthStore } from '@/stores/auth'
@@ -30,6 +32,17 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The user who started the request signed out or was replaced, so it was abandoned. Not an
+ * ApiError: there is nothing for the caller to report to whoever is here now.
+ */
+export class UserChangedError extends Error {
+  constructor() {
+    super('Request abandoned: the signed-in user changed')
+    this.name = 'UserChangedError'
+  }
+}
+
 function urlFor(path: string): string {
   return config.apiBaseUrl.replace(/\/+$/, '') + path
 }
@@ -50,25 +63,58 @@ async function send(path: string, token: string | null, init: RequestInit = {}):
 
 async function endSession(): Promise<never> {
   await useAuthStore().signOut()
-  // Keep the current path so the user lands back here after signing in again.
-  await router.replace({ name: 'sign-in', query: { redirect: router.currentRoute.value.fullPath } })
+  // Keep the current path so the user lands back here after signing in again. App.vue may have
+  // left for sign-in already; repeating it would make sign-in its own redirect target.
+  const { name, fullPath } = router.currentRoute.value
+  if (name !== 'sign-in') await router.replace({ name: 'sign-in', query: { redirect: fullPath } })
   throw new ApiError(401, 'Session expired')
+}
+
+/**
+ * The token to send for `userId`. Both the session it comes from and the auth store are checked:
+ * either can learn of a new user first.
+ */
+async function tokenFor(userId: string | undefined): Promise<string> {
+  const auth = useAuthStore()
+  const live = await auth.getCredentials()
+  if (live.status === 'network') throw new ApiError(0, 'Network error')
+  if (live.status === 'none' || live.userId !== userId || auth.user?.id !== userId) {
+    throw new UserChangedError()
+  }
+  return live.token
+}
+
+/** Like `tokenFor`, but for judging an answer: being unable to read the session is not a change. */
+async function isStillUser(userId: string | undefined): Promise<boolean> {
+  const auth = useAuthStore()
+  const live = await auth.getCredentials()
+  if (live.status === 'none' || (live.status === 'ok' && live.userId !== userId)) return false
+  return auth.user?.id === userId
 }
 
 /**
  * Sends once; on 401 refreshes the session and retries exactly once. Signs out only when the
  * refresh itself is rejected; a 401 after a good refresh means the server rejected a valid session.
  */
-async function sendAuthenticated(path: string, init: RequestInit): Promise<Response> {
-  const auth = useAuthStore()
-  const first = await send(path, await auth.getAccessToken(), init)
+async function sendAuthenticated(
+  path: string,
+  init: RequestInit,
+  userId: string | undefined,
+): Promise<Response> {
+  const first = await send(path, await tokenFor(userId), init)
   if (first.status !== 401) return first
 
-  const refreshed = await auth.refreshAccessToken()
+  // A refresh acts on whichever session is live, so make sure it is still this user's.
+  await tokenFor(userId)
+  const refreshed = await useAuthStore().refreshAccessToken()
   if (refreshed.status === 'network') throw new ApiError(0, 'Network error')
-  if (refreshed.status === 'invalid') return endSession()
+  if (refreshed.status === 'invalid') {
+    // Never sign out somebody who arrived during the refresh.
+    await tokenFor(userId)
+    return endSession()
+  }
 
-  const second = await send(path, refreshed.token, init)
+  const second = await send(path, await tokenFor(userId), init)
   if (second.status === 401) {
     throw new ApiError(401, 'Server rejected the session', undefined, true)
   }
@@ -91,15 +137,21 @@ async function toApiError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, `Request failed with status ${response.status}`, detail)
 }
 
-/** Runs a request and keeps the server status in sync with how it went. */
-async function tracked<T>(request: () => Promise<T>): Promise<T> {
+/**
+ * Runs a request and keeps the server status in sync with how it went, unless the user changed
+ * meanwhile. A late success still resolves; a late failure rejects as abandoned.
+ */
+async function tracked<T>(userId: string | undefined, request: () => Promise<T>): Promise<T> {
   const serverStatus = useServerStatusStore()
   try {
     const result = await request()
-    serverStatus.report('online')
-    serverStatus.setSessionRejected(false)
+    if (await isStillUser(userId)) {
+      serverStatus.report('online')
+      serverStatus.setSessionRejected(false)
+    }
     return result
   } catch (error) {
+    if (!(await isStillUser(userId))) throw new UserChangedError()
     if (error instanceof ApiError) {
       if (error.status === 503) serverStatus.report('degraded')
       if (error.isSessionRejected) serverStatus.setSessionRejected(true)
@@ -129,15 +181,18 @@ function isMe(value: unknown): value is Me {
 
 /**
  * Authenticated request to FastAPI. The body is validated by `parse` (which must throw on a bad
- * shape); a 204 or empty body is passed to it as `undefined`.
+ * shape); a 204 or empty body is passed to it as `undefined`. Rejects with `UserChangedError` if
+ * the user who called it is no longer the one signed in.
  */
 export function apiFetch<T>(
   path: string,
   init: RequestInit,
   parse: (value: unknown) => T,
 ): Promise<T> {
-  return tracked(async () => {
-    const response = await sendAuthenticated(path, init)
+  // Read now, while the caller's user is certainly the current one.
+  const userId = useAuthStore().user?.id
+  return tracked(userId, async () => {
+    const response = await sendAuthenticated(path, init, userId)
     if (!response.ok) throw await toApiError(response)
     return parse(response.status === 204 ? undefined : await readJson(response))
   })

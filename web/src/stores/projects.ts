@@ -17,9 +17,8 @@ export type ProjectsState =
 export const useProjectsStore = defineStore('projects', () => {
   const state = ref<ProjectsState>({ status: 'loading' })
 
-  async function load(): Promise<void> {
-    const previous = state.value
-    if (previous.status === 'error') state.value = { status: 'loading' }
+  /** Fetches or refreshes without going back to loading. False means it failed. */
+  async function load(): Promise<boolean> {
     try {
       const { data, error } = await supabase
         .from('projects')
@@ -29,12 +28,22 @@ export const useProjectsStore = defineStore('projects', () => {
         .order('name')
       if (error) throw error
       state.value = { status: 'ready', data }
+      return true
     } catch {
-      // Keep what we already show (offline read-only); only a first load becomes an error.
-      if (previous.status === 'ready') return
-      state.value = { status: 'error', error: 'Could not load your projects.' }
+      // Keep what we already show (offline read-only), even if another load delivered it while
+      // this one was out; only a screen without a list becomes an error.
+      if (state.value.status !== 'ready') {
+        state.value = { status: 'error', error: 'Could not load your projects.' }
+      }
+      return false
     }
   }
 
-  return { state, load }
+  /** Loads again after an error, showing the loading state since the user asked for it. */
+  async function retry(): Promise<void> {
+    if (state.value.status === 'error') state.value = { status: 'loading' }
+    await load()
+  }
+
+  return { state, load, retry }
 })

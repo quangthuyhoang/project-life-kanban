@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.config import Settings
+from app.db_redaction import redact_errors
 
 TRANSACTION_POOLER_PORT = 6543
 
@@ -32,7 +33,16 @@ def create_engine(settings: Settings) -> AsyncEngine:
             "prepared_statement_cache_size": 0,
             "prepared_statement_name_func": lambda: f"__asyncpg_{uuid4()}__",
         }
-    return create_async_engine(url, pool_pre_ping=True, pool_size=5, connect_args=connect_args)
+    # Exceptions reach the logs, so they must not carry card contents.
+    engine = create_async_engine(
+        url,
+        pool_pre_ping=True,
+        pool_size=5,
+        connect_args=connect_args,
+        hide_parameters=True,
+    )
+    redact_errors(engine)
+    return engine
 
 
 def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
