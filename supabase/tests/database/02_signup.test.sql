@@ -185,12 +185,11 @@ select is(
   'deleting the user removes their private inbox'
 );
 
--- User b also created the Work and Home projects above, which are not inboxes, so deleting b must still fail.
-select throws_ok(
+-- User b created the Work and Home projects above, which are not inboxes and have no owner row to
+-- protect, so deleting b succeeds and the projects stay behind with a null creator (see 06_account_deletion).
+select lives_ok(
   $$ delete from auth.users where id = '00000000-0000-0000-0000-00000000000b' $$,
-  '23503',
-  null,
-  'a user who created non-inbox projects still cannot be deleted'
+  'a user who created non-inbox projects can be deleted; the projects keep existing'
 );
 
 select * from finish();

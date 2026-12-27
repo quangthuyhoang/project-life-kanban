@@ -120,7 +120,7 @@ export type Database = {
           column_id: string
           completed_at: string | null
           created_at: string
-          created_by: string
+          created_by: string | null
           critical: boolean
           critical_reason: string | null
           due_at: string | null
@@ -143,7 +143,7 @@ export type Database = {
           column_id: string
           completed_at?: string | null
           created_at?: string
-          created_by: string
+          created_by?: string | null
           critical?: boolean
           critical_reason?: string | null
           due_at?: string | null
@@ -165,7 +165,7 @@ export type Database = {
           column_id?: string
           completed_at?: string | null
           created_at?: string
-          created_by?: string
+          created_by?: string | null
           critical?: boolean
           critical_reason?: string | null
           due_at?: string | null
@@ -215,7 +215,7 @@ export type Database = {
       comments: {
         Row: {
           answer_to: string | null
-          author_id: string
+          author_id: string | null
           author_type: Database['public']['Enums']['comment_author']
           body: string
           card_id: string
@@ -230,7 +230,7 @@ export type Database = {
         ComputedFields: never
         Insert: {
           answer_to?: string | null
-          author_id: string
+          author_id?: string | null
           author_type: Database['public']['Enums']['comment_author']
           body: string
           card_id: string
@@ -244,7 +244,7 @@ export type Database = {
         }
         Update: {
           answer_to?: string | null
-          author_id?: string
+          author_id?: string | null
           author_type?: Database['public']['Enums']['comment_author']
           body?: string
           card_id?: string
@@ -466,7 +466,7 @@ export type Database = {
           archived_at: string | null
           color: string
           created_at: string
-          created_by: string
+          created_by: string | null
           icon: string | null
           id: string
           is_private_inbox: boolean
@@ -479,7 +479,7 @@ export type Database = {
           archived_at?: string | null
           color?: string
           created_at?: string
-          created_by: string
+          created_by?: string | null
           icon?: string | null
           id?: string
           is_private_inbox?: boolean
@@ -491,7 +491,7 @@ export type Database = {
           archived_at?: string | null
           color?: string
           created_at?: string
-          created_by?: string
+          created_by?: string | null
           icon?: string | null
           id?: string
           is_private_inbox?: boolean
