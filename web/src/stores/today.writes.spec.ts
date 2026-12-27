@@ -29,12 +29,14 @@ import {
 } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { useBoardStore } from '@/stores/board'
+import { useFailuresStore } from '@/stores/failures'
 import { SLOW_SAVE_MS } from '@/stores/writeQueue'
 import { useTodayStore } from '@/stores/today'
 import { candidate } from '@/stores/today.fixtures'
 import type { TodayCandidate, TodayCard } from '@/api/types'
 
 // Noon on December 26 in Chicago, the profile's timezone.
+const CARD = { projectId: 'p1', title: 'Order boxes' }
 const NOW = new Date('2026-12-26T18:00:00Z')
 const DAY = '2026-12-26'
 const NEXT = '2026-12-27'
@@ -44,6 +46,9 @@ const DUE_NEXT = '2026-12-27T21:00:00+00:00'
 
 const lost = new ApiError(0, 'Timed out')
 const conflict = new ApiError(409, 'conflict', { code: 'version_conflict' })
+
+/** What the app has been told was not saved. */
+const failed = () => useFailuresStore().list
 
 /** Every write in the order it reached the API. */
 let sent: unknown[][] = []
@@ -203,7 +208,7 @@ describe('done', () => {
     await store.finish('a')
     expect(shown(store)).toEqual(['a'])
     expect(store.notice).toBeNull()
-    expect(store.problems.map((problem) => problem.message)).toEqual([
+    expect(failed().map((failure) => failure.message)).toEqual([
       '“Order boxes” was not marked done. This card was changed somewhere else, so your change was not saved.',
     ])
     expect(rpc).toHaveBeenCalledWith('today_candidates', undefined, { get: true })
@@ -217,7 +222,7 @@ describe('done', () => {
       return Promise.reject(lost)
     })
     await store.finish('a')
-    expect(store.problems).toEqual([])
+    expect(failed()).toEqual([])
     expect(store.notice).toMatchObject({ canUndo: true })
   })
 
@@ -225,7 +230,7 @@ describe('done', () => {
     const store = await loaded(a())
     vi.mocked(finishToday).mockRejectedValue(lost)
     await store.finish('a')
-    expect(store.problems[0]?.message).toContain('may not have been saved')
+    expect(failed()[0]?.message).toContain('may not have been saved')
   })
 
   it.each([
@@ -267,14 +272,14 @@ describe('tomorrow', () => {
     db.tables.today_items = [pinRow(DAY, 1)]
     vi.mocked(moveToTomorrow).mockRejectedValueOnce(lost)
     await store.postpone('a')
-    expect(store.problems).toHaveLength(1)
+    expect(failed()).toHaveLength(1)
 
     vi.mocked(moveToTomorrow).mockImplementation(() => {
       db.tables.today_items = [pinRow(NEXT, 1)]
       return Promise.reject(lost)
     })
     await store.postpone('a')
-    expect(store.problems).toHaveLength(1)
+    expect(failed()).toHaveLength(1)
   })
 
   it('offers no Undo when what was there before could not be read', async () => {
@@ -363,7 +368,7 @@ describe('a change of user', () => {
     release()
     await finishing
     expect(finishToday).not.toHaveBeenCalled()
-    expect(store.problems).toEqual([])
+    expect(failed()).toEqual([])
   })
 
   it('stops a half-made reorder', async () => {
@@ -449,7 +454,7 @@ describe('undo of done', () => {
     await flushPromises()
     expect(sent).toEqual([])
     expect(shown(store)).toEqual(['a✓'])
-    expect(store.problems[0]?.message).toBe(
+    expect(failed()[0]?.message).toBe(
       '“Order boxes” was changed somewhere else, so it was not undone.',
     )
   })
@@ -552,7 +557,7 @@ describe('undo of tomorrow', () => {
     store.undo()
     await flushPromises()
     expect(sent).toEqual([])
-    expect(store.problems[0]?.message).toContain('was changed somewhere else')
+    expect(failed()[0]?.message).toContain('was changed somewhere else')
   })
 
   it('offers only the newest of two', async () => {
@@ -573,7 +578,7 @@ describe('pins and order', () => {
   it('takes an unpinned card off at once when only the pin listed it', async () => {
     const store = await loaded(a({ reasons: ['carried_over'] }), b)
     const request = hold(vi.mocked(unpinToday))
-    const removing = store.unpin('a')
+    const removing = store.unpin('a', CARD)
     expect(shown(store)).toEqual(['b'])
     await flushPromises()
     request.resolve()
@@ -584,9 +589,10 @@ describe('pins and order', () => {
   it('returns the reason a pin failed', async () => {
     const store = await loaded()
     vi.mocked(pinToday).mockRejectedValue(new ApiError(503, 'down'))
-    expect(await store.pin('a')).toEqual({
+    expect(await store.pin('a', CARD)).toEqual({
       status: 'failed',
-      message: 'The card was not pinned. The server is having trouble. Nothing was saved.',
+      message:
+        '“Order boxes” was not pinned to Today. The server is having trouble. Nothing was saved.',
     })
   })
 
@@ -603,6 +609,112 @@ describe('pins and order', () => {
     vi.mocked(pinToday).mockRejectedValue(new ApiError(500, 'boom'))
     await store.arrange(['b', 'a'])
     expect(shown(store)).toEqual(['a', 'b'])
-    expect(store.problems[0]?.message).toContain('The new order was not saved.')
+    expect(failed()[0]?.message).toContain('The new order of Today was not saved.')
+  })
+})
+
+describe('what is left to say', () => {
+  const down = new ApiError(503, 'down')
+  const card = { kind: 'card', projectId: 'p1', cardId: 'a' }
+
+  it('keeps a failed done and a failed tomorrow with the card to open', async () => {
+    const store = await loaded(a(), b)
+    vi.mocked(finishToday).mockRejectedValue(down)
+    vi.mocked(moveToTomorrow).mockRejectedValue(down)
+    await store.finish('a')
+    await store.postpone('b')
+    expect(failed()).toMatchObject([card, { ...card, cardId: 'b' }])
+    expect(failed()[1]?.message).toContain('“Bravo” was not moved to tomorrow.')
+  })
+
+  it.each([
+    ['pin', true, pinToday, 'was not pinned to Today'],
+    ['unpin', false, unpinToday, 'was not unpinned from Today'],
+  ] as const)(
+    'keeps a failed %s so that it can be sent again',
+    async (name, isPinned, mock, said) => {
+      const store = await loaded()
+      vi.mocked(mock).mockRejectedValue(down)
+      await store[name]('a', CARD)
+      expect(failed()).toMatchObject([{ kind: 'pin', projectId: 'p1', cardId: 'a', isPinned }])
+      expect(failed()[0]?.message).toContain(said)
+    },
+  )
+
+  it('leaves a pin failure to a caller that is there to say it', async () => {
+    const store = await loaded()
+    vi.mocked(pinToday).mockRejectedValue(down)
+    expect(await store.pin('a', CARD, () => true)).toMatchObject({ status: 'failed' })
+    expect(failed()).toEqual([])
+  })
+
+  it('drops a pin failure once a later pin or unpin of the card is saved', async () => {
+    const store = await loaded()
+    vi.mocked(unpinToday).mockRejectedValueOnce(down)
+    await store.unpin('a', CARD)
+    await store.pin('b', CARD)
+    expect(failed()).toHaveLength(1)
+    await store.pin('a', CARD)
+    expect(failed()).toEqual([])
+  })
+
+  it('keeps a failed reorder until a later one is saved', async () => {
+    const store = await loaded(a(), b)
+    vi.mocked(pinToday).mockRejectedValueOnce(down)
+    await store.arrange(['b', 'a'])
+    expect(failed()).toMatchObject([{ kind: 'order' }])
+    await store.arrange(['b', 'a'])
+    expect(failed()).toEqual([])
+  })
+
+  it('says an Undo did not happen when what was there before could not be read', async () => {
+    const store = await loaded(a())
+    db.intercept = () => Promise.resolve({ data: null, error: new Error('down'), count: null })
+    const request = hold(vi.mocked(finishToday))
+    const finishing = store.finish('a')
+    await flushPromises()
+    store.undo()
+    request.resolve(answer(2))
+    await finishing
+    await flushPromises()
+    expect(failed()).toMatchObject([card])
+    expect(failed()[0]?.message).toBe(
+      'Could not undo marking “Order boxes” done. Open the card to check it.',
+    )
+  })
+
+  it('says only that the action failed when its Undo was already waiting', async () => {
+    const store = await loaded(a())
+    const request = hold(vi.mocked(finishToday))
+    const finishing = store.finish('a')
+    await flushPromises()
+    store.undo()
+    request.reject(down)
+    await finishing
+    await flushPromises()
+    expect(failed()).toHaveLength(1)
+    expect(failed()[0]?.message).toContain('was not marked done')
+  })
+
+  it('names the action whose Undo failed', async () => {
+    const store = await loaded(a())
+    await store.postpone('a')
+    vi.mocked(unpinToday).mockRejectedValue(down)
+    store.undo()
+    await flushPromises()
+    expect(failed()).toMatchObject([card])
+    expect(failed()[0]?.message).toContain('Could not undo moving “Order boxes” to tomorrow.')
+  })
+
+  it('is writing until the last Today write is answered', async () => {
+    const store = await loaded()
+    expect(store.isWriting).toBe(false)
+    const request = hold(vi.mocked(unpinToday))
+    const removing = store.unpin('a', CARD)
+    expect(store.isWriting).toBe(true)
+    await flushPromises()
+    request.resolve()
+    await removing
+    expect(store.isWriting).toBe(false)
   })
 })

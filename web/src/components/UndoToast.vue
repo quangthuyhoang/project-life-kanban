@@ -48,10 +48,8 @@ export const UNDO_MS = 6_000
 <template>
   <!-- Always here, so that screen readers notice the message arriving. -->
   <div
-    class="pointer-events-none fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 flex flex-col items-center gap-2 md:bottom-4 md:left-60"
+    class="pointer-events-none fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 flex justify-center md:bottom-4 md:left-60"
   >
-    <!-- What failed, where it is seen however far down the list the user is. -->
-    <slot />
     <div
       :class="
         notice

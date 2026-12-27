@@ -2,17 +2,12 @@
 // A project's board: snap-scrolled columns on phones, side by side from md up, and the card sheet.
 // `?card=<id>` opens a card, so Back closes it and other screens can link straight to one.
 import { computed, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
-import {
-  onBeforeRouteLeave,
-  onBeforeRouteUpdate,
-  RouterLink,
-  useRoute,
-  useRouter,
-} from 'vue-router'
+import { RouterLink } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import CardSheet from '@/components/CardSheet.vue'
 import KanbanColumn from '@/components/KanbanColumn.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
+import { useCardRoute } from '@/composables/useCardRoute'
 import { useCardSheet } from '@/composables/useCardSheet'
 import { useCurrentColumn } from '@/composables/useCurrentColumn'
 import { useNow } from '@/composables/useNow'
@@ -20,7 +15,6 @@ import { usePausedReason } from '@/composables/usePausedReason'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { roleAllows } from '@/lib/permissions'
-import { useAuthStore } from '@/stores/auth'
 import { useBoardStore } from '@/stores/board'
 import { useMeStore } from '@/stores/me'
 import { useProjectAdminStore } from '@/stores/projectAdmin'
@@ -41,9 +35,6 @@ const scroller = useTemplateRef<HTMLElement>('scroller')
 const tabs = useTemplateRef<HTMLElement>('tabs')
 const { currentIndex, scrollToColumn, onScroll, onUserScroll } = useCurrentColumn(scroller)
 
-const route = useRoute()
-const router = useRouter()
-const auth = useAuthStore()
 const pausedNoticeId = useId()
 const role = computed(() => (state.value.status === 'ready' ? state.value.role : null))
 // An archived project is read-only, and says so the way paused changes do.
@@ -53,11 +44,17 @@ const blockedReason = computed(
     (project.value && project.value.archived_at !== null ? 'this project is archived' : null),
 )
 
-const cardId = computed(() => {
-  const { card } = route.query
-  return typeof card === 'string' && card !== '' ? card : null
-})
 const addingColumnId = ref<string | null>(null)
+const cardSheet = useTemplateRef<InstanceType<typeof CardSheet>>('cardSheet')
+const {
+  cardId,
+  isOpen: isSheetOpen,
+  openCard,
+} = useCardRoute({
+  sheet: () => cardSheet.value,
+  isAdding: () => addingColumnId.value !== null,
+  stopAdding: () => (addingColumnId.value = null),
+})
 const addingTo = computed(
   () => columns.value.find((column) => column.id === addingColumnId.value) ?? null,
 )
@@ -68,7 +65,6 @@ const sheet = useCardSheet({
   timeZone: () => timezone.value,
 })
 const { detail, problem, notice, isSaving, isDirty, newTitle, addProblems } = sheet
-const cardSheet = useTemplateRef<InstanceType<typeof CardSheet>>('cardSheet')
 
 // The card waits for the board's columns and role before it shows. A board that has since gone
 // leaves the card as it was, read-only, so that typed text can still be copied.
@@ -83,55 +79,10 @@ const openColumnId = computed(() => {
   return board.findCard(detail.value.card.id)?.column_id ?? detail.value.card.column_id
 })
 
-function openCard(id: string): void {
-  router.push({ query: { ...route.query, card: id } }).catch(() => undefined)
-}
-
-// Going back takes a moment: a second tap meanwhile must not go back twice and leave the board.
-let isClosing = false
-watch(cardId, () => (isClosing = false))
-
-function closeSheet(): void {
-  if (addingColumnId.value !== null) {
-    addingColumnId.value = null
-    return
-  }
-  if (isClosing) return
-  isClosing = true
-  const query = { ...route.query }
-  delete query.card
-  const closed = router.resolve({ query }).fullPath
-  // Step back over the entry that opening added; a deep link has none to step over.
-  if (router.options.history.state.back === closed) router.back()
-  else router.replace({ query }).catch(() => undefined)
-}
-
-const isSheetOpen = computed({
-  get: () => cardId.value !== null || addingColumnId.value !== null,
-  set: (isOpen) => {
-    if (!isOpen) closeSheet()
-  },
-})
-
 function retrySheet(): void {
   if (state.value.status === 'error') board.retry(props.projectId).catch(() => undefined)
   sheet.retry()
 }
-
-// Back, or leaving the board, is one more way of closing the sheet.
-function mayNavigate(): boolean {
-  if (!isSheetOpen.value || !auth.isSignedIn) return true
-  const isAllowed = cardSheet.value?.requestClose() ?? true
-  // A refused step back leaves the sheet open, to be closed again later.
-  if (!isAllowed) isClosing = false
-  return isAllowed
-}
-onBeforeRouteUpdate((to, from) =>
-  to.params.projectId === from.params.projectId && to.query.card === from.query.card
-    ? true
-    : mayNavigate(),
-)
-onBeforeRouteLeave(mayNavigate)
 
 function loadBoard(): void {
   board.load(props.projectId).catch(() => undefined)

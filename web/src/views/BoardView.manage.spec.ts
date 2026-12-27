@@ -37,6 +37,7 @@ import {
   makeFullCard,
   makeMember,
   makeProject,
+  OTHER_PROJECT_ID,
   PROJECT_ID,
 } from '@/stores/board.fixtures'
 import { makeColumnOut, makeProjectOut } from '@/stores/projectAdmin.fixtures'
@@ -622,5 +623,164 @@ describe('adding a column that gets no answer', () => {
     await add('Later')
     expect(kept()).toEqual([])
     expect(new Set(ids()).size).toBe(1)
+  })
+})
+
+describe('Back with a settings sheet open', () => {
+  /** A board reached from the project list, so that there is somewhere to go back to. */
+  async function arrive(): Promise<void> {
+    await visit('/projects')
+    await router.push(`/projects/${PROJECT_ID}`)
+    await flushPromises()
+  }
+  async function goBack(): Promise<void> {
+    router.back()
+    await flushPromises()
+  }
+  const isOpen = (): boolean => view.find('dialog[open]').exists()
+  const isAsking = (): boolean => view.text().includes('Discard unsaved changes?')
+  const onBoard = (): boolean => router.currentRoute.value.path === `/projects/${PROJECT_ID}`
+  const newName = () => view.get<HTMLInputElement>('dialog input[id$="new-name"]')
+  const renameInput = () => byLabel('Name of column Doing')
+  const nameInput = () => view.get<HTMLInputElement>('dialog input[type="text"]')
+
+  it.each(['Columns', 'Project settings'])(
+    'closes %s and stays on the board when nothing was typed',
+    async (sheet) => {
+      await arrive()
+      await tap(sheet)
+      await goBack()
+      expect(isOpen()).toBe(false)
+      expect(onBoard()).toBe(true)
+      // The next Back leaves, as ever.
+      await goBack()
+      expect(router.currentRoute.value.path).toBe('/projects')
+    },
+  )
+
+  it('closes a sheet, too, when Back would show another board', async () => {
+    await visit(`/projects/${OTHER_PROJECT_ID}`)
+    await router.push(`/projects/${PROJECT_ID}`)
+    await flushPromises()
+    await tap('Columns')
+    await goBack()
+    expect(isOpen()).toBe(false)
+    expect(onBoard()).toBe(true)
+  })
+
+  it('takes the question back before asking about the archive', async () => {
+    await arrive()
+    await tap('Project settings')
+    await nameInput().setValue('Home')
+    await tap('Close')
+    await tap('Archive project…')
+    expect(isAsking()).toBe(false)
+  })
+
+  it.each([
+    ['Columns', 'a new column name', () => newName().setValue('Later')],
+    ['Columns', 'a new name for a column', () => renameInput().setValue('Busy')],
+    ['Project settings', 'a project name', () => nameInput().setValue('Home')],
+  ])('asks before %s drops %s, on Back and on Close', async (sheet, _, type) => {
+    await arrive()
+    await tap(sheet)
+    await type()
+    await goBack()
+    expect(isAsking()).toBe(true)
+    expect(onBoard()).toBe(true)
+    expect(document.activeElement?.textContent).toContain('Keep editing')
+    await tap('Keep editing')
+    await tap('Close')
+    expect(isAsking()).toBe(true)
+    // Back again takes the question away, and keeps the text.
+    await goBack()
+    expect(isAsking()).toBe(false)
+    expect(isOpen()).toBe(true)
+    await tap('Close')
+    await tap('Discard')
+    expect(isOpen()).toBe(false)
+    expect(onBoard()).toBe(true)
+    await tap(sheet)
+    await tap('Close')
+    expect(isOpen()).toBe(false)
+  })
+
+  it('does not ask about names that are on their way, until they are typed over', async () => {
+    vi.mocked(updateColumn).mockReturnValue(new Promise(() => undefined))
+    vi.mocked(createColumn).mockReturnValue(new Promise(() => undefined))
+    await arrive()
+    await tap('Columns')
+    await renameInput().setValue('Busy')
+    await view.get('dialog ol form').trigger('submit')
+    await view.findAll('dialog ol form')[1]!.trigger('submit')
+    await newName().setValue('Later')
+    await view.get('dialog ol + form').trigger('submit')
+    await flushPromises()
+    await view.get('dialog ol input[aria-label="Name of column Busy"]').setValue('Busier')
+    await goBack()
+    expect(isAsking()).toBe(true)
+    await tap('Keep editing')
+    await view.get('dialog ol input[aria-label="Name of column Busy"]').setValue('Busy')
+    await goBack()
+    expect(isOpen()).toBe(false)
+  })
+
+  it('does not ask about a project save on its way, and does once it fails', async () => {
+    let fail: (reason: unknown) => void = () => undefined
+    vi.mocked(updateProject).mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    await arrive()
+    await tap('Project settings')
+    await nameInput().setValue('Home ')
+    await view.get('dialog form').trigger('submit')
+    await goBack()
+    expect(isOpen()).toBe(false)
+    await tap('Project settings')
+    await goBack()
+    expect(isOpen()).toBe(false)
+    fail(offline)
+    await flushPromises()
+
+    vi.mocked(updateProject).mockRejectedValue(offline)
+    await tap('Project settings')
+    await nameInput().setValue('Cabin')
+    await view.get('dialog form').trigger('submit')
+    await flushPromises()
+    await goBack()
+    expect(isAsking()).toBe(true)
+  })
+
+  it('stops asking when the save it was asking about arrives', async () => {
+    let answer: (project: ReturnType<typeof makeProjectOut>) => void = () => undefined
+    vi.mocked(updateProject).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    await arrive()
+    await tap('Project settings')
+    await nameInput().setValue('Home')
+    await view.get('dialog form').trigger('submit')
+    await nameInput().setValue('Cabin')
+    await goBack()
+    expect(isAsking()).toBe(true)
+    await nameInput().setValue('Home')
+    await flushPromises()
+    expect(isAsking()).toBe(false)
+    answer(makeProjectOut({ name: 'Home' }))
+  })
+
+  it('steps back from the archive question first', async () => {
+    await arrive()
+    await tap('Project settings')
+    await tap('Archive project…')
+    await goBack()
+    expect(buttonNamed('Archive project…')).toBeDefined()
+    expect(isOpen()).toBe(true)
+  })
+
+  it('lets a signed-out user be sent away with a sheet open', async () => {
+    await arrive()
+    await tap('Columns')
+    await newName().setValue('Later')
+    Object.assign(useAuthStore(), { session: null })
+    await router.push('/projects')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/projects')
   })
 })

@@ -34,7 +34,7 @@ const LONG_PRESS_MS = 350
 
 const me = useMeStore()
 const today = useTodayStore()
-const { state, items, savingIds, notice, problems, progress } = storeToRefs(today)
+const { state, items, savingIds, notice, progress } = storeToRefs(today)
 const pausedReason = usePausedReason()
 const timezone = useTimezone()
 const now = useNow()
@@ -187,28 +187,7 @@ function isMouseOffHandle(event: Event): boolean {
       :paused-reason="pausedReason"
       @undo="undo"
       @dismiss="today.dismissNotice()"
-    >
-      <div
-        v-if="problems.length > 0"
-        class="pointer-events-auto max-h-40 w-full max-w-md overflow-y-auto rounded-lg border border-neutral-400 bg-white px-3 pb-2 shadow-lg dark:bg-neutral-800"
-      >
-        <div
-          v-for="entry in problems"
-          :key="entry.key"
-          role="alert"
-          class="mt-2 flex items-start justify-between gap-2"
-        >
-          <p class="min-w-0 wrap-anywhere">{{ entry.message }}</p>
-          <button
-            type="button"
-            class="min-h-11 shrink-0 underline"
-            @click="today.dismissProblem(entry.key)"
-          >
-            Dismiss
-          </button>
-        </div>
-      </div>
-    </UndoToast>
+    />
     <p role="status" class="sr-only">{{ announcement }}</p>
 
     <div class="mt-4">
@@ -267,7 +246,7 @@ function isMouseOffHandle(event: Event): boolean {
           @open="open"
           @done="act('finish', item.card_id, $event)"
           @tomorrow="act('postpone', item.card_id, $event)"
-          @unpin="today.unpin(item.card_id)"
+          @unpin="today.unpin(item.card_id, { projectId: item.project_id, title: item.title })"
           @move="moveBy(item.card_id, $event)"
         />
       </VueDraggable>

@@ -22,7 +22,7 @@ vi.mock('@/api/client', async (original) => ({
   moveToTomorrow: vi.fn(),
 }))
 
-import { finishToday, moveToTomorrow, pinToday } from '@/api/client'
+import { ApiError, finishToday, moveToTomorrow, pinToday, unpinToday } from '@/api/client'
 import {
   CARD_ID,
   makeColumn,
@@ -35,6 +35,7 @@ import { candidate } from '@/stores/today.fixtures'
 import TodayView from '@/views/TodayView.vue'
 import { RETRY_DELAYS_MS } from '@/composables/useRefreshOnResume'
 import { useAuthStore } from '@/stores/auth'
+import { useFailuresStore } from '@/stores/failures'
 import { NOW_INTERVAL_MS } from '@/composables/useNow'
 import { useServerStatusStore } from '@/stores/serverStatus'
 
@@ -524,5 +525,44 @@ describe('TodayView card sheet', () => {
     await flushPromises()
     expect(router.currentRoute.value.query.card).toBe(CARD_ID)
     expect(dialog(view).text()).toContain('Discard unsaved changes?')
+  })
+})
+
+describe('TodayView failures', () => {
+  const down = new ApiError(503, 'down')
+
+  it('keeps a swipe that fails after the screen was left', async () => {
+    const view = await mountView(candidate({}))
+    let fail: (error: unknown) => void = () => undefined
+    vi.mocked(finishToday).mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    await view.get('[data-done-button]').trigger('click')
+    await flushPromises()
+    await router.push('/elsewhere')
+    fail(down)
+    await flushPromises()
+    expect(useFailuresStore().list).toMatchObject([{ kind: 'card', cardId: 'c1' }])
+  })
+
+  it('leaves the saying to the app, so that nothing is said twice', async () => {
+    const view = await mountView(candidate({}))
+    vi.mocked(finishToday).mockRejectedValue(down)
+    await view.get('[data-done-button]').trigger('click')
+    await flushPromises()
+    expect(useFailuresStore().list).toHaveLength(1)
+    expect(view.text()).not.toContain('was not marked done')
+  })
+
+  it('keeps a failed Unpin from the row menu', async () => {
+    const view = await mountView(candidate({ reasons: ['pinned'], rank: 1 }))
+    vi.mocked(unpinToday).mockRejectedValue(down)
+    await view.get('[data-menu]').trigger('click')
+    await view
+      .findAll('button')
+      .find((button) => button.text() === 'Unpin')!
+      .trigger('click')
+    await flushPromises()
+    expect(useFailuresStore().list).toMatchObject([
+      { kind: 'pin', projectId: 'p1', title: 'Order boxes', isPinned: false },
+    ])
   })
 })

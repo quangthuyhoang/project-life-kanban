@@ -349,6 +349,21 @@ describe('which copy of a card wins', () => {
     expect(board.cards).toEqual([])
   })
 
+  it.each([
+    ['an add', 'Your role in this project does not let you add cards.'],
+    ['a change to a card', 'You are not allowed to do that now. The card may have been moved.'],
+  ])('says what was refused for %s', async (what, message) => {
+    const refused = new ApiError(403, 'no', { code: 'forbidden' })
+    vi.mocked(createCard).mockRejectedValue(refused)
+    vi.mocked(updateCard).mockRejectedValue(refused)
+    const board = await loaded()
+    const result =
+      what === 'an add'
+        ? await board.createCard(PROJECT_ID, 'todo', 'New')
+        : await board.updateCard(CARD_ID, { title: 'Mine' })
+    expect(result).toMatchObject({ status: 'failed', message })
+  })
+
   it('reads the role again after a 403', async () => {
     vi.mocked(updateCard).mockRejectedValue(new ApiError(403, 'no', { code: 'forbidden' }))
     const board = await loaded()

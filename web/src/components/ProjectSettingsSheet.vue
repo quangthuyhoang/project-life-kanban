@@ -2,7 +2,9 @@
 // Project settings: name, color, icon, and archive (confirmed inside the sheet).
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import BottomSheet from '@/components/BottomSheet.vue'
+import DiscardQuestion from '@/components/DiscardQuestion.vue'
 import ProjectFields from '@/components/ProjectFields.vue'
+import { useDiscardQuestion } from '@/composables/useDiscardQuestion'
 import { projectChanges, rebaseProjectDraft, toProjectDraft } from '@/lib/projectForm'
 import type { ProjectUpdate } from '@/api/types'
 import type { BoardProject } from '@/stores/board'
@@ -40,11 +42,19 @@ watch([() => toProjectDraft(props.project), () => props.isSaving], ([next, isSav
   base.value = next
 })
 
+// Typed and not sent: a save on its way already shows in the project.
+const isDirty = computed(() => {
+  const saved = props.isSaving ? toProjectDraft(props.project) : base.value
+  return Object.keys(projectChanges(draft.value, saved)).length > 0
+})
+const { isAsking: isAskingDiscard, mayClose } = useDiscardQuestion(() => isDirty.value)
+
 function save(): void {
   if (!cannotSave.value) emit('save', changes.value)
 }
 
 function confirmArchive(): void {
+  isAskingDiscard.value = false
   isConfirming.value = true
   nextTick(() => keepButton.value?.focus()).catch(() => undefined)
 }
@@ -54,11 +64,14 @@ function backFromConfirm(): void {
   nextTick(() => archiveButton.value?.focus()).catch(() => undefined)
 }
 
-function beforeClose(): boolean {
-  if (!isConfirming.value) return true
+/** Whether the sheet may close now; otherwise it goes back a step or asks first. */
+function requestClose(): boolean {
+  if (!isConfirming.value) return mayClose()
   backFromConfirm()
   return false
 }
+
+defineExpose({ requestClose })
 
 const BUTTON = 'min-h-11 rounded-lg border border-neutral-400 px-4 disabled:opacity-50'
 const PRIMARY =
@@ -67,7 +80,7 @@ const ERROR = 'text-sm text-danger-text dark:text-danger-text-dark'
 </script>
 
 <template>
-  <BottomSheet v-model:open="isOpen" title="Project settings" :before-close="beforeClose">
+  <BottomSheet v-model:open="isOpen" title="Project settings" :before-close="requestClose">
     <div v-if="isConfirming" role="alertdialog" :aria-labelledby="`${id}-ask`" class="pb-1">
       <p :id="`${id}-ask`" class="font-semibold wrap-anywhere">Archive “{{ project.name }}”?</p>
       <p class="mt-1 text-sm">
@@ -130,5 +143,9 @@ const ERROR = 'text-sm text-danger-text dark:text-danger-text-dark'
         </button>
       </div>
     </div>
+
+    <template v-if="isAskingDiscard" #footer>
+      <DiscardQuestion @keep="isAskingDiscard = false" @discard="isOpen = false" />
+    </template>
   </BottomSheet>
 </template>

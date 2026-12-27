@@ -2,6 +2,8 @@
 // The one place columns are managed: rename, set the category, move up or down, and add.
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import BottomSheet from '@/components/BottomSheet.vue'
+import DiscardQuestion from '@/components/DiscardQuestion.vue'
+import { useDiscardQuestion } from '@/composables/useDiscardQuestion'
 import { CATEGORY_IDS, COLUMN_CATEGORIES, toColumnCategory } from '@/lib/columnCategories'
 import { COLUMN_NAME_MAX_LENGTH, columnProblemKey, type ColumnArea } from '@/lib/columnForm'
 import type { ColumnCategory } from '@/api/types'
@@ -71,6 +73,23 @@ function nameOf(column: BoardColumn): string {
 function typeName(column: BoardColumn, event: Event): void {
   if (!(event.target instanceof HTMLInputElement)) return
   names.value = { ...names.value, [column.id]: event.target.value }
+}
+
+// What would be gone with the sheet: a name typed and not sent, for a column there or to come. A
+// rename on its way already shows as the column's name.
+const isDirty = computed(
+  () =>
+    (!isAdding.value && newName.value.trim() !== '') ||
+    props.columns.some((column) => {
+      const typed = names.value[column.id]
+      return typed !== undefined && typed.trim() !== column.name
+    }),
+)
+const { isAsking: isAskingDiscard, mayClose } = useDiscardQuestion(() => isDirty.value)
+
+function discard(): void {
+  newName.value = ''
+  isOpen.value = false
 }
 
 function cannotRename(column: BoardColumn): boolean {
@@ -152,11 +171,14 @@ function problem(columnId: string, area: ColumnArea): string | undefined {
   return props.problems.get(columnProblemKey(columnId, area))
 }
 
-function beforeClose(): boolean {
-  if (asking.value === null) return true
+/** Whether the sheet may close now; otherwise it goes back a step or asks first. */
+function requestClose(): boolean {
+  if (asking.value === null) return mayClose()
   asking.value = null
   return false
 }
+
+defineExpose({ requestClose })
 
 const BUTTON =
   'min-h-11 min-w-11 shrink-0 rounded-lg border border-neutral-400 px-3 disabled:opacity-50 aria-disabled:opacity-50'
@@ -169,7 +191,7 @@ const ERROR = 'text-sm text-danger-text dark:text-danger-text-dark'
 </script>
 
 <template>
-  <BottomSheet v-model:open="isOpen" title="Columns" :before-close="beforeClose">
+  <BottomSheet v-model:open="isOpen" title="Columns" :before-close="requestClose">
     <p v-if="pausedReason" :id="`${id}-paused`" class="mb-2 text-sm">
       Changes paused: {{ pausedReason }}.
     </p>
@@ -311,5 +333,9 @@ const ERROR = 'text-sm text-danger-text dark:text-danger-text-dark'
         {{ isAdding ? 'Adding…' : 'Add column' }}
       </button>
     </form>
+
+    <template v-if="isAskingDiscard" #footer>
+      <DiscardQuestion @keep="isAskingDiscard = false" @discard="discard" />
+    </template>
   </BottomSheet>
 </template>

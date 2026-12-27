@@ -6,6 +6,7 @@ import { mergeDraft, toDraft, type CardDraft } from '@/lib/cardForm'
 import { newUuid } from '@/lib/uuid'
 import { useBoardStore } from '@/stores/board'
 import { useProjectAdminStore } from '@/stores/projectAdmin'
+import { useTodayStore } from '@/stores/today'
 import type { Card, ColumnCreate, ProjectCreate } from '@/api/types'
 
 /** A card add, with the id to try it again under, so that it is never made twice. */
@@ -28,10 +29,23 @@ export interface UnsavedText {
   readonly timeZone: string
 }
 
+/** A pin or unpin: sending it again does no harm. */
+interface Pin {
+  readonly kind: 'pin'
+  readonly projectId: string
+  readonly cardId: string
+  readonly title: string
+  /** What was asked for. */
+  readonly isPinned: boolean
+}
+
 export type FailedWrite =
   | UnsavedText
   | Add
-  /** A move or a completion. */
+  | Pin
+  /** A new order of the Today list. */
+  | { readonly kind: 'order' }
+  /** A move, a completion, or a Today action or its undo. */
   | { readonly kind: 'card'; readonly projectId: string; readonly cardId: string }
   /** A change to a project or its columns, or why its settings closed. */
   | { readonly kind: 'project'; readonly projectId: string }
@@ -53,6 +67,10 @@ function identity(failure: NewFailure | FailedWrite): string {
       return JSON.stringify([failure.kind, failure.card.id])
     case 'add':
       return JSON.stringify([failure.kind, failure.cardId])
+    case 'pin':
+      return JSON.stringify([failure.kind, failure.cardId])
+    case 'order':
+      return failure.kind
     case 'card':
       return JSON.stringify([failure.kind, failure.cardId, message])
     case 'project':
@@ -142,6 +160,14 @@ export const useFailuresStore = defineStore('failures', () => {
         message: addFailedMessage(title, result.message),
       }
     }
+    if (failure.kind === 'pin') {
+      const { cardId, projectId, title, isPinned } = failure
+      const today = useTodayStore()
+      const send = isPinned ? today.pin : today.unpin
+      // Said here, on the entry being retried.
+      const result = await send(cardId, { projectId, title }, () => true)
+      return result.status === 'failed' ? { ...failure, message: result.message } : null
+    }
     if (failure.kind === 'new-project') {
       const result = await admin.createProject(failure.body)
       if (result.status !== 'failed') return null
@@ -155,7 +181,7 @@ export const useFailuresStore = defineStore('failures', () => {
     return failure
   }
 
-  /** Tries an add or a create again. True when it is now saved. */
+  /** Tries an add, a create, a pin or an unpin again. True when it is now saved. */
   async function retry(key: number): Promise<boolean> {
     const failure = list.value.find((other) => other.key === key)
     if (!failure || retrying.value.has(key)) return false

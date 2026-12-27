@@ -1,13 +1,14 @@
 <script setup lang="ts">
 // The board header's project controls: the archived notice with Restore, and the owner's "Columns"
 // and "Settings" sheets. Part of BoardView; talks to the stores so the sheets don't have to.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import ColumnsSheet from '@/components/ColumnsSheet.vue'
 import ProjectSettingsSheet from '@/components/ProjectSettingsSheet.vue'
 import { usePausedReason } from '@/composables/usePausedReason'
 import { columnProblemKey, type ColumnArea } from '@/lib/columnForm'
+import { useAuthStore } from '@/stores/auth'
 import { useBoardStore } from '@/stores/board'
 import { useFailuresStore, type FailedWrite, type NewFailure } from '@/stores/failures'
 import { useProjectAdminStore, type AdminResult } from '@/stores/projectAdmin'
@@ -16,6 +17,7 @@ import type { ColumnCategory, ProjectUpdate } from '@/api/types'
 const props = defineProps<{ projectId: string; pausedNoticeId: string }>()
 
 const router = useRouter()
+const auth = useAuthStore()
 const board = useBoardStore()
 const admin = useProjectAdminStore()
 const failures = useFailuresStore()
@@ -95,6 +97,19 @@ function open(sheet: 'settings' | 'columns'): void {
 function close(isOpen: boolean): void {
   if (!isOpen) openSheet.value = null
 }
+
+const settingsSheet = useTemplateRef<InstanceType<typeof ProjectSettingsSheet>>('settingsSheet')
+const columnsSheet = useTemplateRef<InstanceType<typeof ColumnsSheet>>('columnsSheet')
+
+// These sheets have no entry in the history, so Back closes one and stays on the board.
+function mayNavigate(): boolean {
+  if (openSheet.value === null || !auth.isSignedIn) return true
+  const shown = openSheet.value === 'settings' ? settingsSheet.value : columnsSheet.value
+  if (shown?.requestClose() ?? true) openSheet.value = null
+  return false
+}
+onBeforeRouteUpdate(mayNavigate)
+onBeforeRouteLeave(mayNavigate)
 
 /**
  * Runs one write for a control: no second one while it is on its way, and its failure is shown
@@ -256,6 +271,7 @@ const BUTTON = 'min-h-11 rounded-lg border border-neutral-400 px-4 disabled:opac
   <template v-if="isOwner && project">
     <ProjectSettingsSheet
       v-if="openSheet === 'settings'"
+      ref="settingsSheet"
       :open="true"
       :project="project"
       :paused-reason="pausedReason"
@@ -269,6 +285,7 @@ const BUTTON = 'min-h-11 rounded-lg border border-neutral-400 px-4 disabled:opac
     />
     <ColumnsSheet
       v-if="openSheet === 'columns'"
+      ref="columnsSheet"
       v-model:new-name="newName"
       v-model:new-category="newCategory"
       :open="true"

@@ -437,6 +437,8 @@ export function apiErrorCode(error: unknown): string | null {
 
 const WRITE_ERRORS: Readonly<Record<string, string>> = {
   version_conflict: 'This card was changed somewhere else, so your change was not saved.',
+  // For a change to a card: an add says its own (stores/cardWrites.ts), and so do projects and
+  // columns (stores/projectAdmin.ts).
   forbidden: 'You are not allowed to do that now. The card may have been moved.',
   not_found: 'This card or project is gone, or you no longer have access to it.',
   invalid_column: 'That column is no longer part of this project.',

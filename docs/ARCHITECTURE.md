@@ -155,7 +155,7 @@ All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UT
 3. `gcal` cards starting on D (U's private inbox)
 4. `critical` cards in U's inbox column
 5. U's `in_progress` cards
-6. Cards U pinned to an earlier day and didn't finish (the pin has no `done_at`, the card is open, and there is no pin for D or later): they **carry over**, unranked, until done, unpinned or moved to a later day
+6. Cards U pinned to an earlier day and didn't finish (the pin has no `done_at`, the card is open, and there is no pin for D or later): they **carry over**, unranked, until done, unpinned or moved to a later day. A `gcal` card that started before D has happened, so it doesn't carry over (another rule may still bring it in)
 
 **U's cards** are those assigned to U, plus unassigned cards in a project where U is the only member. In a shared project an unassigned card is in nobody's Today.
 
@@ -288,7 +288,8 @@ web/src/
                 cardWrites, todayWrites and writeQueue are helpers for the write stores, not stores
                 appPinia.ts discards every store but auth and serverStatus when the user changes
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
-                useRefreshOnResume, useCurrentColumn, useIsOverflowing, useCardSheet, useSwipe,
+                useRefreshOnResume, useCurrentColumn, useIsOverflowing, useCardSheet, useCardRoute,
+                useDiscardQuestion, useSwipe,
                 Realtime subscriptions
   lib/          pure helpers: dates (dates/timezones), priority, positions (midpoints),
                 permissions (mirrors §7 to disable controls), cardForm, projectForm, columnForm,
@@ -302,7 +303,7 @@ web/src/
                 KanbanColumn · CardItem · CardSheet (bottom sheet) with CardFields, CardAddForm,
                 CardMoveList, CardProblem · CardNotes (rendered Markdown, lazy)
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
-                BottomSheet (shared modal sheet) · CardBadges (due, critical, priority)
+                BottomSheet (shared modal sheet) · DiscardQuestion · CardBadges (due, critical, priority)
                 NewProjectSheet, ProjectSettingsSheet (with ProjectFields) · ColumnsSheet
                 PausedNotice
 ```
@@ -315,11 +316,13 @@ web/src/
 
 **Card writes** are actions on the board store (`createCard`, `updateCard`, `moveCard`, `completeCard`). The change shows at once as a layer over the server's cards, so a failure removes only that write's change and a refresh can't undo it. Writes to one card are sent one at a time, each on the version the previous one returned; anybody else's change still answers `409`, and the sheet then keeps the typed text and says what changed. Whenever an answer or a re-read holds changes the write did not ask for, the sheet lists them, their notes included, so a later save never replaces something unseen. Discard during a save goes back to what was sent. A write that sends a `position` reloads the board afterwards, because the server may have renumbered the column. A form's save only follows writes made since it last read the card, so it is never applied over content it has not shown. Requests to the API are abandoned after 20 s (a sleeping home computer never answers); the card is then read again, since the write may have landed. Nothing waits on a session renewal without a limit: judging an answer gives the session 1 s, and then takes the user to be the same. A save slower than a second is marked on the board.
 
-**Today writes** are actions on the `today` store, through the same queue (one queue, as the server runs one person's Today writes one at a time). Changes are laid over the loaded list until a load that started after their answer has arrived. Today opens the card sheet itself (`/today?card=<id>`), so Back returns to the list where it was.
+**Today writes** are actions on the `today` store, through the same queue (one queue, as the server runs one person's Today writes one at a time). Changes are laid over the loaded list until a load that started after their answer has arrived. A failed one always goes to the `failures` store, never to a message of Today's own (a pin or unpin made from the card sheet is said by its button while that is shown). Pin and unpin can be tried again from there; a failed done, tomorrow or Undo offers the card, and a failed reorder offers Today. Today opens the card sheet itself (`/today?card=<id>`), so Back returns to the list where it was.
 
 **Project and column writes** are actions on the `projectAdmin` store. Renames, colors, icons and column moves show at once and roll back on failure; creating, archiving, restoring and category changes wait for the server. Writes to one project are sent one at a time; card and project writes share that queue (`stores/writeQueue.ts`), which also marks a save slower than a second. A queued column move is worked out from the server's columns when it is sent, so it survives a renumber. A request with no answer may still have landed, so the row is read before anything is said: an update found on the server counts as saved. A create is sent under a client id and, unanswered, sent once more under the same one; only if that fails too and the row isn't there is the user told it may have been created. The store keeps the id for the same request until it succeeds, and knows which creates are on their way, so a form stays disabled after its screen is left and reopened. These rows have no `version`, so the server's answer is handed to the board store, which keeps it over any load that started earlier. A change to or from the `done` category asks first and reloads the board.
 
-**Nothing fails silently.** A failed write is said by the sheet or form that made it. If that has gone (closed, navigated away, or closed because the user stopped being an owner), it goes into the `failures` store instead, and `FailureCentre` shows it in the app shell's header on every signed-in screen until dismissed or resolved: what was lost, with "Open card" (a failed save's text goes back into the form), "Try again" (an add or a create, under the same id) or "Open board". It is announced politely. The list and pending writes are in memory only, so the browser is asked to confirm before the page is left while either exists (iOS Safari ignores this), and it is cleared when the user changes. A new write path must report there too.
+**Nothing fails silently.** A failed write is said by the sheet or form that made it. If that has gone (closed, navigated away, or closed because the user stopped being an owner), it goes into the `failures` store instead, and `FailureCentre` shows it in the app shell's header on every signed-in screen until dismissed or resolved: what was lost, with "Open card" (a failed save's text goes back into the form), "Try again" (an add or a create, under the same id; a pin or unpin), "Open board" or "Open Today". It is announced politely. The list and pending writes are in memory only, so the browser is asked to confirm before the page is left while either exists (iOS Safari ignores this), and it is cleared when the user changes. A new write path must report there too.
+
+**Closing a sheet** never drops typed text without asking (`DiscardQuestion`), and Back is one more way of closing it. The card sheet has an entry in the history (`?card=`, `useCardRoute`); the "Columns" and "Project settings" sheets have none, so while one is open a navigation closes it and stays on the board.
 
 **Owner controls** are on the Projects screen ("New project", and Restore in the collapsed "Archived" list) and in the board header ("Columns" and "Project settings" sheets). A board of an archived project is read-only: card controls are turned off the same way as while changes are paused, with that as the reason. Project colors are picked from `lib/palette.ts` (at least 3:1 on both themes); a color from elsewhere is kept until changed. The column names shown for each template mirror the SQL function `create_default_columns`, and a test compares them.
 

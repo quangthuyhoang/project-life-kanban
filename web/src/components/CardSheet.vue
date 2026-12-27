@@ -7,7 +7,9 @@ import CardAddForm from '@/components/CardAddForm.vue'
 import CardFields from '@/components/CardFields.vue'
 import CardMoveList from '@/components/CardMoveList.vue'
 import CardProblem from '@/components/CardProblem.vue'
+import DiscardQuestion from '@/components/DiscardQuestion.vue'
 import TodayPinButton from '@/components/TodayPinButton.vue'
+import { useDiscardQuestion } from '@/composables/useDiscardQuestion'
 import type { CardDraft } from '@/lib/cardForm'
 import { canMoveCard, roleAllows } from '@/lib/permissions'
 import type { CardDetail, SheetProblem } from '@/composables/useCardSheet'
@@ -45,18 +47,9 @@ const emit = defineEmits<{
 
 const id = useId()
 const view = ref<'card' | 'move'>('card')
-const isAskingDiscard = ref(false)
 const moveButton = useTemplateRef<HTMLButtonElement>('moveButton')
 const moveList = useTemplateRef<InstanceType<typeof CardMoveList>>('moveList')
-const keepButton = useTemplateRef<HTMLButtonElement>('keepButton')
-
-// A save that was on its way has arrived, or the edit was undone: there is nothing to ask about.
-watch(
-  () => props.isDirty,
-  (isDirty) => {
-    if (!isDirty) isAskingDiscard.value = false
-  },
-)
+const { isAsking: isAskingDiscard, mayClose } = useDiscardQuestion(() => props.isDirty)
 
 watch(isOpen, () => {
   view.value = 'card'
@@ -114,14 +107,7 @@ function requestClose(): boolean {
     backToCard()
     return false
   }
-  if (isAskingDiscard.value) {
-    isAskingDiscard.value = false
-    return false
-  }
-  if (!props.isDirty) return true
-  isAskingDiscard.value = true
-  nextTick(() => keepButton.value?.focus()).catch(() => undefined)
-  return false
+  return mayClose()
 }
 
 function discard(): void {
@@ -194,6 +180,9 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
       <TodayPinButton
         v-if="!isAccessLost"
         :card-id="detail.card.id"
+        :project-id="detail.card.project_id"
+        :title="detail.card.title"
+        :event-start-at="detail.card.source === 'gcal' ? detail.card.start_at : null"
         :paused-reason="pausedReason"
       />
       <div class="flex flex-col gap-2">
@@ -261,20 +250,7 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
         :has-typed-text="isDirty"
         :can-save="cannotEdit === null"
       />
-      <div v-if="isAskingDiscard" role="alertdialog" :aria-labelledby="`${id}-ask`">
-        <p :id="`${id}-ask`" class="mb-2 font-semibold">Discard unsaved changes?</p>
-        <div class="flex gap-2">
-          <button
-            ref="keepButton"
-            type="button"
-            :class="[PRIMARY, 'flex-1']"
-            @click="isAskingDiscard = false"
-          >
-            Keep editing
-          </button>
-          <button type="button" :class="[BUTTON, 'flex-1']" @click="discard">Discard</button>
-        </div>
-      </div>
+      <DiscardQuestion v-if="isAskingDiscard" @keep="isAskingDiscard = false" @discard="discard" />
       <div v-else class="flex flex-col gap-2">
         <p role="status" class="text-sm empty:hidden">{{ notice }}</p>
         <button

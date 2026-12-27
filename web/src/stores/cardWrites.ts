@@ -9,6 +9,9 @@ import type { BoardCard } from '@/stores/board'
 
 export { SLOW_SAVE_MS } from '@/stores/writeQueue'
 
+/** An add has no card that could have been moved: only the role can refuse it. */
+const ADD_FORBIDDEN = 'Your role in this project does not let you add cards.'
+
 export type WriteResult =
   | { readonly status: 'saved'; readonly card: Card }
   | {
@@ -156,9 +159,9 @@ export function createCardWrites(deps: Dependencies): CardWrites {
       return run(queue, shown, send, async (error) => {
         const result = await failure(error, created.id)
         // The id is ours, so finding the card means the create landed and only the answer was lost.
-        return result.status === 'failed' && result.current
-          ? { status: 'saved', card: result.current }
-          : result
+        if (result.status !== 'failed') return result
+        if (result.current) return { status: 'saved', card: result.current }
+        return result.code === 'forbidden' ? { ...result, message: ADD_FORBIDDEN } : result
       })
     },
     edit({ cardId, version, isFromForm, patch, send, isOurs }): Promise<WriteResult> {

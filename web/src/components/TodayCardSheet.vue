@@ -2,13 +2,12 @@
 // The card sheet on the Today screen, opened by `?card=<id>` so Back closes it and the list keeps
 // its place. The board store supplies the card's columns and the user's role.
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import CardSheet from '@/components/CardSheet.vue'
+import { useCardRoute } from '@/composables/useCardRoute'
 import { useCardSheet } from '@/composables/useCardSheet'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
-import { useAuthStore } from '@/stores/auth'
 import { useBoardStore } from '@/stores/board'
 
 const props = defineProps<{
@@ -25,17 +24,12 @@ interface Opened {
   readonly projectId: string
 }
 
-const route = useRoute()
-const router = useRouter()
-const auth = useAuthStore()
 const board = useBoardStore()
 const { state } = storeToRefs(board)
 const timezone = useTimezone()
 
-const cardId = computed(() => {
-  const { card } = route.query
-  return typeof card === 'string' && card !== '' ? card : null
-})
+const cardSheet = useTemplateRef<InstanceType<typeof CardSheet>>('cardSheet')
+const { cardId, isOpen } = useCardRoute({ sheet: () => cardSheet.value })
 // Kept while the sheet is open, even if its card leaves the list.
 const opened = shallowRef<Opened | null>(null)
 
@@ -59,7 +53,6 @@ const sheet = useCardSheet({
   timeZone: () => timezone.value,
 })
 const { detail, problem, notice, isSaving, isDirty, newTitle, addProblems } = sheet
-const cardSheet = useTemplateRef<InstanceType<typeof CardSheet>>('cardSheet')
 
 watch(
   cardId,
@@ -115,38 +108,6 @@ function retry(): void {
   if (cardId.value !== null && projectId.value === '') resolve(cardId.value).catch(() => undefined)
   sheet.retry()
 }
-
-// Going back takes a moment: a second tap meanwhile must not go back twice.
-let isClosing = false
-watch(cardId, () => (isClosing = false))
-
-function close(): void {
-  if (isClosing) return
-  isClosing = true
-  const query = { ...route.query }
-  delete query.card
-  const closed = router.resolve({ query }).fullPath
-  // Step back over the entry that opening added; a deep link has none to step over.
-  if (router.options.history.state.back === closed) router.back()
-  else router.replace({ query }).catch(() => undefined)
-}
-
-const isOpen = computed({
-  get: () => cardId.value !== null,
-  set: (value) => {
-    if (!value) close()
-  },
-})
-
-// Back, or leaving the screen, is one more way of closing the sheet.
-function mayNavigate(): boolean {
-  if (!isOpen.value || !auth.isSignedIn) return true
-  const isAllowed = cardSheet.value?.requestClose() ?? true
-  if (!isAllowed) isClosing = false
-  return isAllowed
-}
-onBeforeRouteUpdate((to, from) => (to.query.card === from.query.card ? true : mayNavigate()))
-onBeforeRouteLeave(mayNavigate)
 </script>
 
 <template>

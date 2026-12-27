@@ -15,6 +15,7 @@ vi.mock('@/api/client', async (original) => ({
 
 import { ApiError, getMe, pinToday, unpinToday } from '@/api/client'
 import TodayPinButton from '@/components/TodayPinButton.vue'
+import { useFailuresStore } from '@/stores/failures'
 import { useMeStore } from '@/stores/me'
 
 enableAutoUnmount(afterEach)
@@ -35,7 +36,9 @@ beforeEach(async () => {
 afterEach(() => vi.useRealTimers())
 
 async function mountButton(pausedReason: string | null = null): Promise<VueWrapper> {
-  const view = mount(TodayPinButton, { props: { cardId: 'a', pausedReason } })
+  const view = mount(TodayPinButton, {
+    props: { cardId: 'a', projectId: 'p1', title: 'Order boxes', pausedReason },
+  })
   await flushPromises()
   return view
 }
@@ -51,6 +54,17 @@ describe('TodayPinButton', () => {
   ])('with %s offers %s', async (_, pins, label) => {
     db.tables.today_items = pins
     expect((await mountButton()).get('button').text()).toBe(label)
+  })
+
+  it.each([
+    ['that started yesterday in the profile timezone', '2026-12-26T05:59:00Z', 'Pin to Today'],
+    ['that starts today', '2026-12-26T06:00:00Z', 'Unpin from Today'],
+  ])('with an unfinished pin from before, for an event %s', async (_, eventStartAt, label) => {
+    db.tables.today_items = [pin('2026-12-20')]
+    const props = { cardId: 'a', projectId: 'p1', title: 'Fair', eventStartAt, pausedReason: null }
+    const view = mount(TodayPinButton, { props })
+    await flushPromises()
+    expect(view.get('button').text()).toBe(label)
   })
 
   it('pins, shows Unpin at once, and unpins', async () => {
@@ -71,7 +85,39 @@ describe('TodayPinButton', () => {
     await view.get('button').trigger('click')
     await flushPromises()
     expect(view.get('button').text()).toBe('Pin to Today')
-    expect(view.get('[role="alert"]').text()).toContain('was not pinned')
+    expect(view.get('[role="alert"]').text()).toContain('“Order boxes” was not pinned')
+    // Said here, so the app does not say it again.
+    expect(useFailuresStore().list).toEqual([])
+  })
+
+  it('leaves a failure to the app when the button has gone by then', async () => {
+    let fail: (error: unknown) => void = () => undefined
+    vi.mocked(pinToday).mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    const view = await mountButton()
+    await view.get('button').trigger('click')
+    await flushPromises()
+    view.unmount()
+    fail(new ApiError(503, 'down'))
+    await flushPromises()
+    expect(useFailuresStore().list).toMatchObject([
+      { kind: 'pin', projectId: 'p1', cardId: 'a', isPinned: true },
+    ])
+  })
+
+  it('says nothing of a click that a newer one replaced', async () => {
+    let fail: (error: unknown) => void = () => undefined
+    vi.mocked(pinToday).mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    // Still on its way, so that its success can't be what clears the list.
+    vi.mocked(unpinToday).mockReturnValue(new Promise(() => undefined))
+    const view = await mountButton()
+    await view.get('button').trigger('click')
+    await view.get('button').trigger('click')
+    await flushPromises()
+    view.unmount()
+    fail(new ApiError(503, 'down'))
+    await flushPromises()
+    expect(unpinToday).toHaveBeenCalled()
+    expect(useFailuresStore().list).toEqual([])
   })
 
   it('is off while changes are paused, and says why', async () => {

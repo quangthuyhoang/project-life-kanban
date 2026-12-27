@@ -36,6 +36,7 @@ import {
   makeFullCard,
   makeMember,
   makeProject,
+  OTHER_PROJECT_ID,
   PROJECT_ID,
 } from '@/stores/board.fixtures'
 
@@ -738,6 +739,8 @@ describe('late and unexpected answers', () => {
     void close.trigger('click')
     await field('Title').setValue('Typed just then')
     await vi.waitFor(() => expect(dialog().text()).toContain('Discard unsaved changes?'))
+    // The refused step is put back a moment later; under load it can still be on its way.
+    await vi.waitFor(() => expect(window.location.search).toContain('card='))
     await tap('Discard')
     await vi.waitFor(() => expect(isOpen()).toBe(false))
     expect(back).toHaveBeenCalledTimes(2)
@@ -1150,5 +1153,25 @@ describe('what fails out of sight', () => {
     await settle(() => calls[0]?.reject(offline))
     expect(dialog().text()).toContain('Discard unsaved changes?')
     expect(alertText()).toContain('may not have been saved')
+  })
+})
+
+describe('the card sheet beyond this board', () => {
+  it('asks before another board, even with the same card in the query, takes its place', async () => {
+    await visit()
+    await openCard()
+    await field('Title').setValue('Typed')
+    await router.push({ path: `/projects/${OTHER_PROJECT_ID}`, query: { card: CARD_ID } })
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe(BOARD)
+    expect(dialog().text()).toContain('Discard unsaved changes?')
+  })
+
+  it('offers to pin a past calendar event that an old pin no longer carries over', async () => {
+    db.tables.cards = [{ ...makeFullCard({ source: 'gcal', start_at: '2020-01-01T10:00:00Z' }) }]
+    db.tables.today_items = [{ card_id: CARD_ID, day: '2020-01-01', done_at: null }]
+    await visit()
+    await openCard()
+    expect(has('Pin to Today')).toBe(true)
   })
 })

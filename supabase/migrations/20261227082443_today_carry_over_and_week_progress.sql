@@ -1,5 +1,6 @@
 -- today_candidates(): unassigned cards count as yours where you are the only member, unfinished
--- pins carry over to later days, and each card's version is returned (done and tomorrow send it).
+-- pins carry over to later days (but not a calendar event that has happened), and each card's
+-- version is returned (done and tomorrow send it).
 -- week_progress(): per project, this week's completed cards against those still open.
 -- A changed result type needs a drop, which also drops the grants: they are made again below.
 
@@ -83,6 +84,7 @@ as $$
   ),
 
   -- Pinned on an earlier day and left unfinished, unless U has pinned it again for D or later.
+  -- A calendar event that started before D has happened, so there is nothing left to carry.
   carried as (
     select ti.card_id, 'carried_over' as reason
     from public.today_items ti
@@ -90,6 +92,7 @@ as $$
     join public.cards c on c.id = ti.card_id
     where ti.done_at is null
       and c.completed_at is null
+      and (c.source <> 'gcal' or c.start_at is null or c.start_at >= day.day_start)
       and not exists (
         select 1
         from public.today_items later

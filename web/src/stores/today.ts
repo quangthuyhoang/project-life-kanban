@@ -1,5 +1,6 @@
 // Today store: the caller's Today list from today_candidates(), in the order the database returns
-// it, with writes still on their way laid on top; plus the week's progress and Undo.
+// it, with writes still on their way laid on top; plus the week's progress and Undo. A failed write
+// goes to stores/failures.ts, which the app shows on every screen.
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { apiErrorCode, describeWriteError } from '@/api/client'
@@ -10,6 +11,7 @@ import type { Rows } from '@/lib/todayList'
 import { planRanks } from '@/lib/todayOrder'
 import { useAuthStore } from '@/stores/auth'
 import { useBoardStore } from '@/stores/board'
+import { useFailuresStore, type NewFailure } from '@/stores/failures'
 import {
   createSender,
   dayFor,
@@ -38,9 +40,10 @@ export interface TodayNotice {
   readonly canUndo: boolean
 }
 
-export interface TodayProblem {
-  readonly key: number
-  readonly message: string
+/** What a pin or unpin needs to name the card if it fails. */
+export interface PinnedCard {
+  readonly projectId: string
+  readonly title: string
 }
 
 export type TodayResult =
@@ -68,10 +71,10 @@ const QUEUE = 'today'
 
 export const useTodayStore = defineStore('today', () => {
   const auth = useAuthStore()
+  const failures = useFailuresStore()
   const state = ref<TodayState>({ status: 'loading' })
   const changes = shallowRef<readonly Change[]>([])
   const notice = shallowRef<TodayNotice | null>(null)
-  const problems = shallowRef<readonly TodayProblem[]>([])
   const progress = shallowRef<readonly ProjectProgress[] | null>(null)
   const roles = shallowRef<ReadonlyMap<string, MemberRole>>(new Map())
 
@@ -170,10 +173,6 @@ export const useTodayStore = defineStore('today', () => {
     changes.value = changes.value.filter((change) => change.key !== key)
   }
 
-  function report(message: string): void {
-    problems.value = [...problems.value, { key: ++sequence, message }]
-  }
-
   /**
    * Shows a change at once and sends it in turn. On failure only that change is taken back; either
    * way the list is read again once nothing else is waiting.
@@ -183,7 +182,9 @@ export const useTodayStore = defineStore('today', () => {
     cardIds: readonly string[],
     send: (sender: ReturnType<typeof createSender>, day: Day) => Promise<Sent>,
     onSaved: (sent: Sent) => void,
-    onFailed: (error: unknown) => string,
+    onFailed: (error: unknown) => NewFailure,
+    /** True when the caller is on screen to say the failure itself. */
+    isSaidHere: () => boolean = () => false,
   ): Promise<TodayResult> {
     const sender = createSender(auth.user?.id)
     const startedAt = new Date()
@@ -205,9 +206,10 @@ export const useTodayStore = defineStore('today', () => {
       },
       (error) => {
         dropChanges(key)
-        const message = onFailed(error)
-        report(message)
-        return Promise.resolve({ status: 'failed', message })
+        const failure = onFailed(error)
+        // Reported while the write still counts as pending, so leaving is questioned throughout.
+        if (!isSaidHere()) failures.report(failure)
+        return Promise.resolve({ status: 'failed', message: failure.message })
       },
     )
     if (result.status !== 'abandoned' && queue.pending.value.length === 0) {
@@ -242,6 +244,8 @@ export const useTodayStore = defineStore('today', () => {
       readonly canUndo: boolean
       readonly message: string
       readonly failure: string
+      /** The action as named when it can't be undone: "marking “X” done". */
+      readonly undoing: string
       readonly send: (
         sender: ReturnType<typeof createSender>,
         day: Day,
@@ -254,7 +258,14 @@ export const useTodayStore = defineStore('today', () => {
     const version = versionFor(row)
     const board = useBoardStore()
     let undo: Undo | null = null
+    let isSaved = false
     let isUndone = false
+    const lost = (message: string): NewFailure => ({
+      kind: 'card',
+      projectId: row.project_id,
+      cardId: row.card_id,
+      message,
+    })
 
     addChange(key, options.apply)
     if (options.hold) addChange(key, options.hold, true)
@@ -271,17 +282,21 @@ export const useTodayStore = defineStore('today', () => {
         undoKey,
         [row.card_id],
         async () => {
-          if (!undo) {
-            dropChanges(undoKey)
-            return { version: null, undo: null }
-          }
-          return { version: await undo.run(), undo: null }
+          if (undo) return { version: await undo.run(), undo: null }
+          // The action was made, but there is nothing to put back: the user must not think it was.
+          if (isSaved) throw new Error('nothing to undo with')
+          // The action itself failed, and has said so.
+          dropChanges(undoKey)
+          return { version: null, undo: null }
         },
         () => dropChanges(key),
-        (error) =>
-          apiErrorCode(error) === 'version_conflict'
-            ? `“${row.title}” was changed somewhere else, so it was not undone.`
-            : `Could not undo “${row.title}”. ${describeWriteError(error)}`,
+        (error) => {
+          if (apiErrorCode(error) === 'version_conflict') {
+            return lost(`“${row.title}” was changed somewhere else, so it was not undone.`)
+          }
+          const reason = undo ? describeWriteError(error) : 'Open the card to check it.'
+          return lost(`Could not undo ${options.undoing}. ${reason}`)
+        },
       ).catch(() => undefined)
     }
 
@@ -294,6 +309,7 @@ export const useTodayStore = defineStore('today', () => {
       },
       (sent) => {
         undo = sent.undo
+        isSaved = true
         // Nothing to take back after all (the card was already done, or could not be read first).
         if (!undo && !isUndone && notice.value?.key === key) {
           notice.value = { ...notice.value, canUndo: false }
@@ -301,7 +317,7 @@ export const useTodayStore = defineStore('today', () => {
       },
       (error) => {
         if (notice.value?.key === key) notice.value = null
-        return `“${row.title}” ${options.failure}. ${describeWriteError(error)}`
+        return lost(`“${row.title}” ${options.failure}. ${describeWriteError(error)}`)
       },
     )
   }
@@ -330,6 +346,7 @@ export const useTodayStore = defineStore('today', () => {
         ? `“${row.title}” marked done.`
         : `“${row.title}” marked done. Your role can’t move it back.`,
       failure: 'was not marked done',
+      undoing: `marking “${row.title}” done`,
       send: (sender, day, version) => sendDone(sender, cardId, day, version, canUndo),
     })
   }
@@ -344,6 +361,7 @@ export const useTodayStore = defineStore('today', () => {
       canUndo: true,
       message: `“${row.title}” moved to tomorrow.`,
       failure: 'was not moved to tomorrow',
+      undoing: `moving “${row.title}” to tomorrow`,
       send: (sender, day, version) => sendTomorrow(sender, cardId, day, version),
     })
   }
@@ -355,31 +373,37 @@ export const useTodayStore = defineStore('today', () => {
   }
 
   function pinWrite(
+    isPinned: boolean,
     cardId: string,
-    apply: Change['apply'],
-    send: typeof sendPin,
-    failure: string,
+    { projectId, title }: PinnedCard,
+    isSaidHere: (() => boolean) | undefined,
   ): Promise<TodayResult> {
     const key = ++sequence
-    const title = find(cardId)?.title
-    addChange(key, apply)
+    const asked = { kind: 'pin', projectId, cardId, title, isPinned } as const
+    const failed = isPinned ? 'was not pinned to Today' : 'was not unpinned from Today'
+    addChange(key, isPinned ? (rows) => rows : (rows) => unpin(rows, cardId))
     return write(
       key,
       [cardId],
-      (sender, day) => send(sender, cardId, day),
-      () => undefined,
-      (error) =>
-        `${title === undefined ? 'The card' : `“${title}”`} ${failure}. ${describeWriteError(error)}`,
+      (sender, day) => (isPinned ? sendPin : sendUnpin)(sender, cardId, day),
+      // An earlier failure of this card must not be retried over this.
+      () => failures.resolve(asked),
+      (error) => ({ ...asked, message: `“${title}” ${failed}. ${describeWriteError(error)}` }),
+      isSaidHere,
     )
   }
 
   /** Pins a card to today; it shows up with the next load. */
-  function pin(cardId: string): Promise<TodayResult> {
-    return pinWrite(cardId, (rows) => rows, sendPin, 'was not pinned')
+  function pin(cardId: string, card: PinnedCard, isSaidHere?: () => boolean): Promise<TodayResult> {
+    return pinWrite(true, cardId, card, isSaidHere)
   }
 
-  function removePin(cardId: string): Promise<TodayResult> {
-    return pinWrite(cardId, (rows) => unpin(rows, cardId), sendUnpin, 'was not unpinned')
+  function removePin(
+    cardId: string,
+    card: PinnedCard,
+    isSaidHere?: () => boolean,
+  ): Promise<TodayResult> {
+    return pinWrite(false, cardId, card, isSaidHere)
   }
 
   /** Saves a new order of the whole list. */
@@ -393,8 +417,11 @@ export const useTodayStore = defineStore('today', () => {
       key,
       writes.map((entry) => entry.cardId),
       (sender, day) => sendRanks(sender, writes, day),
-      () => undefined,
-      (error) => `The new order was not saved. ${describeWriteError(error)}`,
+      () => failures.resolve({ kind: 'order' }),
+      (error) => ({
+        kind: 'order',
+        message: `The new order of Today was not saved. ${describeWriteError(error)}`,
+      }),
     )
   }
 
@@ -402,17 +429,13 @@ export const useTodayStore = defineStore('today', () => {
     notice.value = null
   }
 
-  function dismissProblem(key: number): void {
-    problems.value = problems.value.filter((problem) => problem.key !== key)
-  }
-
   return {
     state,
     items,
     savingIds,
     notice,
-    problems,
     progress,
+    isWriting: computed(() => queue.pending.value.length > 0),
     load,
     retry,
     loadProgress,
@@ -425,6 +448,5 @@ export const useTodayStore = defineStore('today', () => {
     unpin: removePin,
     arrange,
     dismissNotice,
-    dismissProblem,
   }
 })

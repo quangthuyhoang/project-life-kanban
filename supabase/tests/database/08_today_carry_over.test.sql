@@ -3,7 +3,7 @@
 -- Runs in a transaction that is rolled back.
 begin;
 
-select plan(19);
+select plan(20);
 
 -- Fixtures -------------------------------------------------------------------------------------
 -- Ids are unique to this file. A has a project alone and one shared with B.
@@ -158,6 +158,49 @@ select ok(
 );
 reset role;
 update public.projects set archived_at = null where id = '10000000-0000-0000-0000-0000000008a2';
+
+-- Calendar events ----------------------------------------------------------------------------
+
+create function pg_temp.add_event(
+  p_title text, p_start text default null, p_source public.card_source default 'gcal',
+  p_category public.column_category default 'todo', p_due text default null
+) returns void language sql as $$
+  select pg_temp.add_card(p_title, 'a1', p_category, p_due => p_due);
+  update public.cards
+  set source = p_source, start_at = p_start::timestamp at time zone 'America/Chicago'
+  where title = p_title and created_by = '00000000-0000-0000-0000-0000000008a1';
+  select pg_temp.pin(p_title, '2027-01-11');
+$$;
+
+select pg_temp.add_event('event past', '2027-01-11 10:00');
+-- Already the 13th in UTC, still the 12th where the user is.
+select pg_temp.add_event('event last night', '2027-01-12 23:59');
+select pg_temp.add_event('event at midnight', '2027-01-13 00:00');
+select pg_temp.add_event('event ahead', '2027-01-20 10:00');
+select pg_temp.add_event('event untimed');
+select pg_temp.add_event('not an event', '2027-01-11 10:00', p_source => 'manual');
+select pg_temp.add_event('event past but due', '2027-01-11 10:00', p_due => '2027-01-11 10:00');
+select pg_temp.add_event('event past but doing', '2027-01-11 10:00', p_category => 'in_progress');
+select pg_temp.add_event('event past pinned today', '2027-01-11 10:00');
+select pg_temp.pin('event past pinned today', '2027-01-13');
+
+set local role authenticated;
+select pg_temp.sign_in('a1');
+select results_eq(
+  $$ select title, reasons from public.today_candidates('2027-01-13')
+     where title like '%event%' order by title $$,
+  $$ values
+    ('event ahead', array['carried_over']),
+    ('event at midnight', array['carried_over']),
+    ('event past but doing', array['in_progress']),
+    ('event past but due', array['due']),
+    ('event past pinned today', array['pinned']),
+    ('event untimed', array['carried_over']),
+    ('not an event', array['carried_over'])
+  $$,
+  'a calendar event that started before the day is not carried over, unless something else does'
+);
+reset role;
 
 -- Version ------------------------------------------------------------------------------------
 
