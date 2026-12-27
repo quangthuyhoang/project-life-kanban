@@ -62,6 +62,8 @@ export default defineConfig({
     environment: 'jsdom',
     // Dummy public values so the suite never depends on a developer's gitignored .env.local.
     env: {
+      // Unlike the zones the specs mock, so a test can't pass by falling back to the machine's.
+      TZ: 'UTC',
       VITE_SUPABASE_URL: 'http://127.0.0.1:54321',
       VITE_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
       VITE_API_BASE_URL: 'http://127.0.0.1:8000',
