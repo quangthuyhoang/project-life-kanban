@@ -231,6 +231,17 @@ describe('BottomSheet', () => {
     await expectClosedByUser(wrapper, opener)
   })
 
+  it('returns focus to the clicked opener even while another control still has focus', async () => {
+    const previous = addOpener()
+    const opener = addButton()
+    const wrapper = mountSheet(false)
+    opener.click()
+    expect(document.activeElement).toBe(previous)
+    await wrapper.setProps({ open: true })
+    await closeButton(wrapper).trigger('click')
+    await expectClosedByUser(wrapper, opener)
+  })
+
   it.each([
     ['the click was not recent', 1000, false],
     ['something else was clicked since', 0, true],

@@ -22,10 +22,9 @@ document.addEventListener(
 
 /** Where focus should go back to for a sheet opening now. */
 function currentControl(): HTMLElement | null {
-  const active = document.activeElement
-  // Nothing useful is focused if it is the body, or merely a container of what was clicked.
-  if (clicked && (!active || active === document.body || active.contains(clicked))) return clicked
-  return active instanceof HTMLElement ? active : null
+  // A recent click beats focus, which can still be on whatever was used before it.
+  if (clicked?.isConnected) return clicked
+  return document.activeElement instanceof HTMLElement ? document.activeElement : null
 }
 
 /** Openers of the sheets now showing, for a sheet that takes over from one of them. */
