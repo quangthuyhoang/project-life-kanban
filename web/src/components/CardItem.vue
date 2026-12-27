@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// One card on a board: title and badges. Not interactive yet, so no button or link semantics.
+// One card on a board: a button showing its title and badges, which opens it.
 import CardBadges from '@/components/CardBadges.vue'
-import type { BoardCard } from '@/stores/board'
+import { isPendingCard, type BoardCard } from '@/stores/board'
 
 defineProps<{
   card: BoardCard
@@ -10,13 +10,22 @@ defineProps<{
   timezone: string
   now: Date
 }>()
+const emit = defineEmits<{ open: [cardId: string] }>()
 </script>
 
 <template>
-  <div
-    class="flex flex-col gap-2 rounded-lg border border-neutral-300 bg-white p-3 dark:border-neutral-700 dark:bg-neutral-900"
+  <!-- A button still lets swipes and scrolls that start on it through. -->
+  <button
+    type="button"
+    aria-haspopup="dialog"
+    :disabled="isPendingCard(card.id)"
+    class="flex min-h-11 w-full flex-col gap-2 rounded-lg border border-neutral-300 bg-white p-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 dark:border-neutral-700 dark:bg-neutral-900"
+    @click="emit('open', card.id)"
   >
-    <p class="wrap-anywhere">{{ card.title }}</p>
+    <span class="wrap-anywhere">{{ card.title }}</span>
+    <span v-if="isPendingCard(card.id)" class="text-xs text-neutral-700 dark:text-neutral-300">
+      Saving…
+    </span>
     <CardBadges
       :due-at="card.due_at"
       :critical="card.critical"
@@ -26,5 +35,5 @@ defineProps<{
       :now="now"
       :is-done="isDone"
     />
-  </div>
+  </button>
 </template>

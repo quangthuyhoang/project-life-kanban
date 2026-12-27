@@ -1,4 +1,5 @@
 // Test fixtures for the board: row factories and a fake of the Supabase query builder.
+import type { Card } from '@/api/types'
 import type { BoardCard, BoardColumn, BoardProject } from '@/stores/board'
 
 export const PROJECT_ID = '11111111-1111-4111-8111-111111111111'
@@ -38,6 +39,29 @@ export function makeCard(
     version: 1,
     ...overrides,
   }
+}
+
+export const CARD_ID = '33333333-3333-4333-8333-333333333333'
+
+/** A card with every column, as the API returns it and a `select('*')` reads it. */
+export function makeFullCard(overrides: Partial<Card> = {}): Card {
+  return {
+    ...makeCard({ id: CARD_ID }),
+    body_md: '',
+    start_at: null,
+    assignee_id: null,
+    source: 'manual',
+    external_ref: null,
+    external_url: null,
+    created_by: null,
+    created_at: '2026-12-01T00:00:00Z',
+    updated_at: '2026-12-01T00:00:00Z',
+    ...overrides,
+  }
+}
+
+export function makeMember(userId: string, name: string, role = 'owner') {
+  return { project_id: PROJECT_ID, user_id: userId, role, profiles: { display_name: name } }
 }
 
 export interface FakeRequest {

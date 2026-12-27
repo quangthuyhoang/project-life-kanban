@@ -5,6 +5,15 @@ import type { Database } from '@/api/database.types'
 
 export type Me = components['schemas']['MeOut']
 
+export type Card = components['schemas']['CardOut']
+export type CardCreate = components['schemas']['CardCreate']
+export type CardUpdate = components['schemas']['CardUpdate']
+/** The fields of an edit or move; the version travels separately. */
+export type CardChanges = Omit<CardUpdate, 'version'>
+
+export type MemberRole = Database['public']['Enums']['member_role']
+export type ColumnCategory = Database['public']['Enums']['column_category']
+
 export type Tables<T extends keyof Database['public']['Tables']> =
   Database['public']['Tables'][T]['Row']
 

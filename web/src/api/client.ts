@@ -5,7 +5,7 @@ import { config } from '@/config'
 import { router } from '@/router'
 import { useAuthStore } from '@/stores/auth'
 import { useServerStatusStore } from '@/stores/serverStatus'
-import type { Me } from '@/api/types'
+import type { Card, CardCreate, CardUpdate, Me } from '@/api/types'
 
 /** What the UI shows about the server: reachable, reachable but unhealthy, or unreachable. */
 export type ServerStatus = 'online' | 'degraded' | 'offline'
@@ -206,6 +206,91 @@ function parseMe(value: unknown): Me {
 /** GET /api/me: the signed-in user's profile. 404 means the profile row is missing. */
 export function getMe(): Promise<Me> {
   return apiFetch('/api/me', { method: 'GET' }, parseMe)
+}
+
+// As ME_FIELD_CHECKS: one check per field of `Card`.
+const isString = (v: unknown): boolean => typeof v === 'string'
+const isNumber = (v: unknown): boolean => typeof v === 'number'
+const isNullableString = (v: unknown): boolean => v === null || typeof v === 'string'
+const CARD_FIELD_CHECKS = {
+  id: isString,
+  project_id: isString,
+  column_id: isString,
+  title: isString,
+  body_md: isString,
+  position: isNumber,
+  priority: isNumber,
+  due_at: isNullableString,
+  start_at: isNullableString,
+  assignee_id: isNullableString,
+  critical: (v) => typeof v === 'boolean',
+  critical_reason: isNullableString,
+  source: isString,
+  external_ref: isNullableString,
+  external_url: isNullableString,
+  version: isNumber,
+  created_by: isNullableString,
+  completed_at: isNullableString,
+  created_at: isString,
+  updated_at: isString,
+} satisfies Record<keyof Card, (value: unknown) => boolean>
+
+function isCard(value: unknown): value is Card {
+  if (typeof value !== 'object' || value === null) return false
+  return Object.entries(CARD_FIELD_CHECKS).every(([key, check]) => check(Reflect.get(value, key)))
+}
+
+function parseCard(value: unknown): Card {
+  if (!isCard(value)) throw new ApiError(200, 'Unexpected response')
+  return value
+}
+
+function cardFetch(path: string, method: 'POST' | 'PATCH', body: object): Promise<Card> {
+  return apiFetch(path, { method, body: JSON.stringify(body) }, parseCard)
+}
+
+export function createCard(projectId: string, body: CardCreate): Promise<Card> {
+  return cardFetch(`/api/projects/${encodeURIComponent(projectId)}/cards`, 'POST', body)
+}
+
+/** Edits and/or moves a card; `body.version` is the version the change is based on. */
+export function updateCard(cardId: string, body: CardUpdate): Promise<Card> {
+  return cardFetch(`/api/cards/${encodeURIComponent(cardId)}`, 'PATCH', body)
+}
+
+export function completeCard(cardId: string, version: number): Promise<Card> {
+  return cardFetch(`/api/cards/${encodeURIComponent(cardId)}/complete`, 'POST', { version })
+}
+
+/** The `code` of a domain error (`version_conflict`, `forbidden`...), or null. */
+export function apiErrorCode(error: unknown): string | null {
+  if (!(error instanceof ApiError)) return null
+  const { detail } = error
+  if (typeof detail !== 'object' || detail === null) return null
+  const code: unknown = Reflect.get(detail, 'code')
+  return typeof code === 'string' ? code : null
+}
+
+const WRITE_ERRORS: Readonly<Record<string, string>> = {
+  version_conflict: 'This card was changed somewhere else, so your change was not saved.',
+  forbidden: 'You are not allowed to do that now. The card may have been moved.',
+  not_found: 'This card or project is gone, or you no longer have access to it.',
+  invalid_column: 'That column is no longer part of this project.',
+  invalid_assignee: 'That person is no longer a member of this project.',
+  no_columns: 'This project has no columns to add a card to.',
+  no_done_column: 'This project has no Done column.',
+}
+
+/** A sentence for the user about a failed card write. */
+export function describeWriteError(error: unknown): string {
+  const known = WRITE_ERRORS[apiErrorCode(error) ?? '']
+  if (known) return known
+  if (!(error instanceof ApiError)) return 'Something went wrong. Your change was not saved.'
+  // No answer: the server may or may not have acted before the connection dropped.
+  if (error.status === 0) return 'Could not reach the server, so this may not have been saved.'
+  if (error.status === 401) return 'The server did not accept your sign-in. Nothing was saved.'
+  if (error.status === 503) return 'The server is having trouble. Nothing was saved.'
+  return 'The server did not accept that change.'
 }
 
 /** GET /health without auth. Never throws: 200 online, 503 degraded, anything else offline. */

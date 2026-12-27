@@ -34,7 +34,11 @@ const openers = new WeakMap<Element, HTMLElement | null>()
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, useId, useTemplateRef, watch } from 'vue'
 
-defineProps<{ title: string }>()
+const props = defineProps<{
+  title: string
+  /** Asked when the user tries to close (not when the parent does); false keeps the sheet open. */
+  beforeClose?: () => boolean
+}>()
 const isOpen = defineModel<boolean>('open', { required: true })
 
 const titleId = useId()
@@ -73,19 +77,33 @@ function release(): void {
 }
 
 function hide(): void {
-  dialog.value?.close()
+  if (dialog.value?.open) dialog.value.close()
   release()
+}
+
+function allowsClose(): boolean {
+  return props.beforeClose?.() ?? true
 }
 
 function requestClose(): void {
-  isOpen.value = false
+  if (allowsClose()) isOpen.value = false
 }
 
-// The browser can close the dialog itself. The event arrives late, so the sheet may be open again.
-function onNativeClose(): void {
-  if (dialog.value?.open) return
-  release()
+// Esc. A second one with nothing done in between can't be prevented: the dialog then closes anyway
+// and onNativeClose handles it, so acting here too would close twice.
+function onCancel(event: Event): void {
+  if (!event.cancelable) return
+  event.preventDefault()
   requestClose()
+}
+
+// The browser can close the dialog itself. The event arrives late, so the sheet may be open again,
+// or closed by the parent. It can't be prevented here (a second Esc skips `cancel`), so reopen.
+function onNativeClose(): void {
+  if (dialog.value?.open || !isOpen.value) return
+  release()
+  if (allowsClose()) isOpen.value = false
+  else show()
 }
 
 // A click lands on the <dialog> itself only on the backdrop, but also when a drag crosses its
@@ -116,7 +134,7 @@ onBeforeUnmount(hide)
     ref="dialog"
     :aria-labelledby="titleId"
     class="mx-auto mt-auto mb-0 max-h-[85dvh] w-full max-w-full overflow-hidden rounded-t-2xl border-0 bg-white p-0 text-neutral-900 backdrop:bg-black/50 open:flex open:flex-col motion-safe:transition motion-safe:duration-200 motion-safe:starting:open:translate-y-full md:my-auto md:max-w-lg md:rounded-2xl md:motion-safe:starting:open:translate-y-4 md:motion-safe:starting:open:opacity-0 dark:bg-neutral-800 dark:text-neutral-100"
-    @cancel.self.prevent="requestClose"
+    @cancel.self="onCancel"
     @close.self="onNativeClose"
     @pointerdown="onPointerDown"
     @pointerup="onPointerUp"

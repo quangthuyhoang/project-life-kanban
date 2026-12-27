@@ -16,7 +16,18 @@ vi.mock('@/lib/supabase', () => ({ supabase: { auth } }))
 vi.mock('@/config', () => ({ config: { apiBaseUrl: 'http://api.test/' } }))
 vi.mock('@/router', () => ({ router: routerMock }))
 
-import { ApiError, UserChangedError, apiFetch, getHealth, getMe } from '@/api/client'
+import {
+  ApiError,
+  UserChangedError,
+  apiFetch,
+  completeCard,
+  createCard,
+  describeWriteError,
+  getHealth,
+  getMe,
+  updateCard,
+} from '@/api/client'
+import { makeFullCard } from '@/stores/board.fixtures'
 import { useAuthStore } from '@/stores/auth'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import type { Me } from '@/api/types'
@@ -439,5 +450,30 @@ describe('a request is bound to the user who started it', () => {
     expect(auth.refreshSession).toHaveBeenCalledTimes(1)
     expect([tokenOf(0), tokenOf(1)]).toEqual(['Bearer live', 'Bearer fresh'])
     expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST')
+  })
+})
+
+describe('card writes', () => {
+  it.each([
+    ['createCard', () => createCard('p1', { title: 'T' }), 'POST', '/api/projects/p1/cards'],
+    ['updateCard', () => updateCard('c1', { version: 1 }), 'PATCH', '/api/cards/c1'],
+    ['completeCard', () => completeCard('c1', 1), 'POST', '/api/cards/c1/complete'],
+  ])('%s sends the request and returns the card', async (_name, call, method, path) => {
+    fetchMock.mockResolvedValue(json(200, makeFullCard()))
+    expect(await call()).toEqual(makeFullCard())
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`http://api.test${path}`)
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe(method)
+  })
+
+  it('rejects a response that is not a card', async () => {
+    fetchMock.mockResolvedValue(json(200, { id: 'c1' }))
+    await expect(completeCard('c1', 1)).rejects.toThrow('Unexpected response')
+  })
+
+  it('has a readable message for a version conflict', async () => {
+    const detail = { code: 'version_conflict', message: 'x', current_version: 3 }
+    fetchMock.mockResolvedValue(json(409, { detail }))
+    const error: unknown = await completeCard('c1', 1).catch((e: unknown) => e)
+    expect(describeWriteError(error)).toContain('changed somewhere else')
   })
 })

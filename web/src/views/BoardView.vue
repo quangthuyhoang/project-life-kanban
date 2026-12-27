@@ -1,15 +1,26 @@
 <script setup lang="ts">
-// Read-only project board: snap-scrolled columns on phones, side by side from md up.
-import { onMounted, useTemplateRef, watch } from 'vue'
-import { RouterLink } from 'vue-router'
+// A project's board: snap-scrolled columns on phones, side by side from md up, and the card sheet.
+// `?card=<id>` opens a card, so Back closes it and other screens can link straight to one.
+import { computed, onMounted, ref, useId, useTemplateRef, watch } from 'vue'
+import {
+  onBeforeRouteLeave,
+  onBeforeRouteUpdate,
+  RouterLink,
+  useRoute,
+  useRouter,
+} from 'vue-router'
 import { storeToRefs } from 'pinia'
+import CardSheet from '@/components/CardSheet.vue'
 import KanbanColumn from '@/components/KanbanColumn.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
+import { useCardSheet } from '@/composables/useCardSheet'
 import { useCurrentColumn } from '@/composables/useCurrentColumn'
 import { useNow } from '@/composables/useNow'
 import { usePausedReason } from '@/composables/usePausedReason'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
+import { roleAllows } from '@/lib/permissions'
+import { useAuthStore } from '@/stores/auth'
 import { useBoardStore } from '@/stores/board'
 import { useMeStore } from '@/stores/me'
 
@@ -26,12 +37,101 @@ const scroller = useTemplateRef<HTMLElement>('scroller')
 const tabs = useTemplateRef<HTMLElement>('tabs')
 const { currentIndex, scrollToColumn, onScroll, onUserScroll } = useCurrentColumn(scroller)
 
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+const pausedNoticeId = useId()
+const columns = computed(() => (state.value.status === 'ready' ? state.value.columns : []))
+const role = computed(() => (state.value.status === 'ready' ? state.value.role : null))
+
+const cardId = computed(() => {
+  const { card } = route.query
+  return typeof card === 'string' && card !== '' ? card : null
+})
+const addingColumnId = ref<string | null>(null)
+const addingTo = computed(
+  () => columns.value.find((column) => column.id === addingColumnId.value) ?? null,
+)
+const sheet = useCardSheet({
+  projectId: () => props.projectId,
+  cardId: () => cardId.value,
+  addingColumnId: () => addingColumnId.value,
+  timeZone: () => timezone.value,
+})
+const { detail, problem, notice, isSaving, isDirty, newTitle, addProblems, boardProblem } = sheet
+const cardSheet = useTemplateRef<InstanceType<typeof CardSheet>>('cardSheet')
+
+// The card waits for the board's columns and role before it shows.
+const sheetDetail = computed(() =>
+  detail.value.status === 'ready' && state.value.status !== 'ready'
+    ? { status: state.value.status === 'error' ? ('error' as const) : ('loading' as const) }
+    : detail.value,
+)
+const openColumnId = computed(() => {
+  if (detail.value.status !== 'ready') return null
+  return board.findCard(detail.value.card.id)?.column_id ?? detail.value.card.column_id
+})
+
+function openCard(id: string): void {
+  router.push({ query: { ...route.query, card: id } }).catch(() => undefined)
+}
+
+// Going back takes a moment: a second tap meanwhile must not go back twice and leave the board.
+let isClosing = false
+watch(cardId, () => (isClosing = false))
+
+function closeSheet(): void {
+  if (addingColumnId.value !== null) {
+    addingColumnId.value = null
+    return
+  }
+  if (isClosing) return
+  isClosing = true
+  const query = { ...route.query }
+  delete query.card
+  const closed = router.resolve({ query }).fullPath
+  // Step back over the entry that opening added; a deep link has none to step over.
+  if (router.options.history.state.back === closed) router.back()
+  else router.replace({ query }).catch(() => undefined)
+}
+
+const isSheetOpen = computed({
+  get: () => cardId.value !== null || addingColumnId.value !== null,
+  set: (isOpen) => {
+    if (!isOpen) closeSheet()
+  },
+})
+
+function retrySheet(): void {
+  if (state.value.status === 'error') board.retry(props.projectId).catch(() => undefined)
+  sheet.retry()
+}
+
+// Back, or leaving the board, is one more way of closing the sheet.
+function mayNavigate(): boolean {
+  if (!isSheetOpen.value || !auth.isSignedIn) return true
+  return cardSheet.value?.requestClose() ?? true
+}
+onBeforeRouteUpdate((to, from) =>
+  to.params.projectId === from.params.projectId && to.query.card === from.query.card
+    ? true
+    : mayNavigate(),
+)
+onBeforeRouteLeave(mayNavigate)
+
 function loadBoard(): void {
   board.load(props.projectId).catch(() => undefined)
 }
 
 // Immediate, so the store drops another board's data before the first render.
 watch(() => props.projectId, loadBoard, { immediate: true })
+watch(
+  () => props.projectId,
+  () => {
+    addingColumnId.value = null
+    boardProblem.value = ''
+  },
+)
 useRefreshOnResume(loadBoard)
 
 // Keep the current button visible when the row of buttons is wider than the screen.
@@ -65,7 +165,13 @@ onMounted(() => {
   </h1>
   <h1 v-else-if="state.status === 'not-found'" class="text-2xl font-semibold">Board not found</h1>
   <h1 v-else class="text-2xl font-semibold">Board</h1>
-  <PausedNotice :reason="pausedReason" />
+  <PausedNotice :id="pausedNoticeId" :reason="pausedReason" />
+  <div v-if="boardProblem" role="alert" class="mt-2 flex items-start justify-between gap-2">
+    <p class="min-w-0 wrap-anywhere">{{ boardProblem }}</p>
+    <button type="button" class="min-h-11 shrink-0 underline" @click="boardProblem = ''">
+      Dismiss
+    </button>
+  </div>
 
   <!--
     The minimum keeps the card lists usable when the heading and banner leave little room: `main`
@@ -124,8 +230,36 @@ onMounted(() => {
           :cards="cardsByColumn.get(column.id) ?? []"
           :timezone="timezone"
           :now="now"
+          :can-add="roleAllows(role, 'create_card')"
+          :paused-notice-id="pausedReason ? pausedNoticeId : null"
+          @open="openCard"
+          @add="addingColumnId = $event"
         />
       </div>
     </template>
   </div>
+
+  <CardSheet
+    ref="cardSheet"
+    v-model:open="isSheetOpen"
+    v-model:new-title="newTitle"
+    :adding-to="addingTo"
+    :detail="sheetDetail"
+    :columns="columns"
+    :column-id="openColumnId"
+    :role="role"
+    :paused-reason="pausedReason"
+    :problem="problem"
+    :notice="notice"
+    :is-saving="isSaving"
+    :is-dirty="isDirty"
+    :add-problems="addProblems"
+    @update:draft="sheet.setDraft"
+    @save="sheet.save"
+    @move="sheet.move"
+    @complete="sheet.complete"
+    @add="sheet.add"
+    @retry="retrySheet"
+    @discard="sheet.discard"
+  />
 </template>

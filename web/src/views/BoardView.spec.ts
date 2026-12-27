@@ -5,6 +5,14 @@ import { createPinia, setActivePinia } from 'pinia'
 
 const db = await vi.hoisted(async () => (await import('@/stores/board.fixtures')).createFakeDb())
 vi.mock('@/lib/supabase', () => ({ supabase: db }))
+// The card sheet's routing is tested with the real router in BoardView.cards.spec.ts.
+vi.mock('vue-router', async (original) => ({
+  ...(await original<typeof import('vue-router')>()),
+  useRoute: () => ({ query: {} }),
+  useRouter: () => ({}),
+  onBeforeRouteLeave: vi.fn(),
+  onBeforeRouteUpdate: vi.fn(),
+}))
 vi.mock('@/api/client', () => ({
   getMe: vi.fn().mockResolvedValue({ timezone: 'UTC' }),
   ApiError: class ApiError extends Error {},
@@ -116,10 +124,13 @@ describe('BoardView', () => {
     }
   })
 
-  it('does not present cards as buttons or links', async () => {
+  it('presents each card as a button that says what is on it', async () => {
     const view = await mountView()
-    expect(view.findAll('li').length).toBeGreaterThan(0)
-    expect(view.findAll('li button, li a, li [role="button"], li [tabindex]')).toHaveLength(0)
+    const card = view.get('li button')
+    expect(card.attributes('type')).toBe('button')
+    expect(card.attributes('aria-haspopup')).toBe('dialog')
+    expect(card.text()).toContain('Fix the gate')
+    expect(card.text()).toContain('Critical: Dog gets out')
   })
 
   it('gives only an overflowing column a named tab stop', async () => {

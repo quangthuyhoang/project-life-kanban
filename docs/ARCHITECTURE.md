@@ -270,16 +270,20 @@ Claude adds the custom connector → discovers `/.well-known/oauth-protected-res
 web/src/
   main.ts · router.ts
   api/          client.ts (writes → FastAPI) + generated API and DB types
+                card writes are called through the board store's actions, not from screens
   stores/       auth · me · projects · board · today · serverStatus (realtime planned)
                 appPinia.ts discards every store but auth and serverStatus when the user changes
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
-                useRefreshOnResume, useCurrentColumn, useIsOverflowing, Realtime subscriptions
-  lib/          pure helpers: dates (dates/timezones), priority, position midpoints,
+                useRefreshOnResume, useCurrentColumn, useIsOverflowing, useCardSheet,
+                Realtime subscriptions
+  lib/          pure helpers: dates (dates/timezones), priority, positions (midpoints),
+                permissions (mirrors §7 to disable controls), cardForm, markdown (+ sanitizer),
                 uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView · SettingsView
                 InviteAcceptView · ShareView · OAuthConsentView
-  components/   KanbanColumn · CardItem · CardSheet (bottom sheet)
+  components/   KanbanColumn · CardItem · CardSheet (bottom sheet) with CardFields, CardAddForm,
+                CardMoveList, CardProblem · CardNotes (rendered Markdown, lazy)
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
                 BottomSheet (shared modal sheet) · CardBadges (due, critical, priority)
                 PausedNotice · TodayItem
@@ -289,6 +293,11 @@ web/src/
 - Board (`/projects/:projectId`) = horizontal snap-scroll, one column per screen width, with a row of column buttons on top. From `md` up the columns sit side by side. On viewports at least 32rem tall the board fills the screen and each column scrolls on its own; on shorter ones (landscape phones) the page scrolls.
 - Drag within a column (`vue-draggable-plus` / SortableJS, touch-friendly, long-press to start).
 - Moving across columns uses a **"Move to…" bottom sheet**, which is more reliable than dragging across columns on a phone. Desktop gets full drag-and-drop.
+- A card opens at `/projects/:projectId?card=<id>` (so Back closes it, and other screens can link to it). "Move to…" and the unsaved-changes question replace the sheet's content; there is never a second dialog on top.
+
+**Card writes** are actions on the board store (`createCard`, `updateCard`, `moveCard`, `completeCard`). The change shows at once as a layer over the server's cards, so a failure removes only that write's change and a refresh can't undo it. Writes to one card are sent one at a time, each on the version the previous one returned; anybody else's change still answers `409`, and the sheet then keeps the typed text and says what changed. A write that sends a `position` reloads the board afterwards, because the server may have renumbered the column.
+
+**Card notes** are Markdown with raw HTML off, no images, links limited to http, https and mailto, and the output sanitized. `CardNotes.vue` is the only place that uses `v-html`.
 
 **PWA:** installable, app shell cached, last-loaded data viewable offline (read-only).
 
