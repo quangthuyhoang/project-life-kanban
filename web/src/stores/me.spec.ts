@@ -46,4 +46,29 @@ describe('me store', () => {
       isSessionRejected: true,
     })
   })
+
+  it('keeps a held profile visible while refreshing, and if the refresh fails', async () => {
+    getMe.mockResolvedValueOnce({ display_name: 'Ann' })
+    const store = useMeStore()
+    await store.load()
+    let fail: (error: Error) => void = () => undefined
+    getMe.mockReturnValueOnce(new Promise((_resolve, reject) => (fail = reject)))
+    const refresh = store.load()
+    expect(store.state).toMatchObject({ status: 'ready', data: { display_name: 'Ann' } })
+    fail(new ApiError(503, 'x'))
+    await refresh
+    expect(store.state).toMatchObject({ status: 'ready', data: { display_name: 'Ann' } })
+  })
+
+  it('does not start a second load while one is running, on first load or refresh', async () => {
+    getMe.mockReset()
+    getMe.mockResolvedValue({ display_name: 'Ann' })
+    const store = useMeStore()
+    await Promise.all([store.load(), store.load()])
+    expect(getMe).toHaveBeenCalledTimes(1)
+    await Promise.all([store.load(), store.load()])
+    expect(getMe).toHaveBeenCalledTimes(2)
+    await store.load()
+    expect(getMe).toHaveBeenCalledTimes(3)
+  })
 })

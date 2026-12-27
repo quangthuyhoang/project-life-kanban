@@ -113,7 +113,7 @@ See §6.
 
 ## 5. Data model
 
-All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UTC); each user's `timezone` decides what "today" means.
+All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UTC); each user's `timezone` decides what "today" means. A `due_at` without a time is stored as 23:59 in the user's timezone and shown without a time.
 
 | Table | Key columns | Notes |
 |---|---|---|
@@ -271,13 +271,16 @@ web/src/
   main.ts · router.ts
   api/          client.ts (writes → FastAPI) + generated API and DB types
   stores/       auth · me · projects · serverStatus (board · today · realtime planned)
-  composables/  shared stateful logic (useXxx), e.g. Realtime subscriptions
-  lib/          pure helpers: dates/timezones, position midpoints
+  composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow,
+                usePausedReason, Realtime subscriptions
+  lib/          pure helpers: dates (dates/timezones), priority, position midpoints
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView · SettingsView
                 InviteAcceptView · ShareView · OAuthConsentView
   components/   KanbanColumn · CardItem · CardSheet (bottom sheet)
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
+                BottomSheet (shared modal sheet) · CardBadges (due, critical, priority)
+                PausedNotice
 ```
 
 **Mobile UX**
