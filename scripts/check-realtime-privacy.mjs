@@ -49,14 +49,15 @@ async function must(request) {
 }
 
 async function makeUser(name) {
-  const email = `realtime-check-${name}-${Date.now()}@example.test`
+  const email = `realtime-check-${name}-${crypto.randomUUID()}@example.test`
   const { user } = await must(
     admin.auth.admin.createUser({ email, password: PASSWORD, email_confirm: true }),
   )
   const client = createClient(env.API_URL, env.PUBLISHABLE_KEY, options)
   await must(client.auth.signInWithPassword({ email, password: PASSWORD }))
   await client.realtime.setAuth()
-  return { id: user.id, client }
+  const inbox = await must(admin.from('projects').select('id').eq('created_by', user.id).single())
+  return { id: user.id, inboxId: inbox.id, client }
 }
 
 /** Listens as broadly as anyone can: every table unfiltered, and filtered on the project. */
@@ -94,6 +95,15 @@ async function listen({ client }, projectId) {
 }
 
 const hasData = (event) => Object.keys(event.new ?? {}).length > 0
+/**
+ * A row about anything but the listener's own Life Inbox and Today. Signing up creates the inbox
+ * just before listening starts, and Realtime may still deliver those rows to the person they belong to.
+ */
+const isForeign = (event, { id, inboxId }) => {
+  if (!hasData(event)) return false
+  if (event.table === 'today_items') return event.new.user_id !== id
+  return (event.table === 'projects' ? event.new.id : event.new.project_id) !== inboxId
+}
 const of = (heard, table, type) =>
   heard.filter((event) => event.table === table && event.eventType === type)
 
@@ -112,10 +122,15 @@ try {
       .from('project_members')
       .insert({ project_id: project.id, user_id: member.id, role: 'editor' }),
   )
-  const anon = { client: createClient(env.API_URL, env.PUBLISHABLE_KEY, options) }
+  const anon = {
+    id: null,
+    inboxId: null,
+    client: createClient(env.API_URL, env.PUBLISHABLE_KEY, options),
+  }
 
   const ears = {}
-  for (const [name, who] of Object.entries({ owner, member, stranger, anon })) {
+  const listeners = { owner, member, stranger, anon }
+  for (const [name, who] of Object.entries(listeners)) {
     ears[name] = await listen(who, project.id)
   }
   await wait(SETTLE_MS)
@@ -212,8 +227,8 @@ try {
     "a member hears nothing about another member's Today",
   )
   for (const name of ['stranger', 'anon']) {
-    const leaked = ears[name].heard.filter(hasData)
-    check(leaked.length === 0, `${name} receives no row on insert or update (${leaked.length})`)
+    const leaked = ears[name].heard.filter((event) => isForeign(event, listeners[name]))
+    check(leaked.length === 0, `${name} receives nobody else's row (${leaked.length})`)
   }
 
   // Removal: the member hears of it, and then nothing more.
@@ -228,7 +243,10 @@ try {
   const seenBefore = ears.member.heard.length
   await changes('after')
   const after = ears.member.heard.slice(seenBefore)
-  check(!after.some(hasData), 'a removed member receives no row afterwards')
+  check(
+    !after.some((event) => isForeign(event, member)),
+    'a removed member receives no row afterwards',
+  )
 
   for (const name of ['stranger', 'anon', 'member']) {
     const deletes = ears[name].heard.filter((event) => event.eventType === 'DELETE')
