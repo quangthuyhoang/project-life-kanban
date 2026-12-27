@@ -19,8 +19,19 @@ function replace(rows: Rows, cardId: string, patch: Partial<TodayCandidate>): Ro
   return rows.map((row) => (row.card_id === cardId ? { ...row, ...patch } : row))
 }
 
-export function markDone(rows: Rows, cardId: string, doneAt: string): Rows {
-  return replace(rows, cardId, { done_at: doneAt, column_category: 'done' })
+/** `rank` is for a card that had none: "done" pins it, and this is the rank it is pinned at. */
+export function markDone(rows: Rows, cardId: string, doneAt: string, rank: number | null): Rows {
+  const next = replace(rows, cardId, { done_at: doneAt, column_category: 'done' })
+  return rank === null ? next : pinAt(next, cardId, rank)
+}
+
+function withRank(row: TodayCandidate, rank: number): TodayCandidate {
+  const reasons = isPinned(row) ? row.reasons : [...row.reasons, 'pinned']
+  return { ...row, rank, reasons }
+}
+
+function pinAt(rows: Rows, cardId: string, rank: number): Rows {
+  return rows.map((row) => (row.card_id === cardId ? withRank(row, rank) : row))
 }
 
 export function remove(rows: Rows, cardId: string): Rows {
@@ -57,8 +68,6 @@ export function reorder(rows: Rows, order: readonly string[], writes: readonly R
     .sort((a, b) => place(a) - place(b))
     .map((row) => {
       const rank = ranks.get(row.card_id)
-      if (rank === undefined) return row
-      const reasons = isPinned(row) ? row.reasons : [...row.reasons, 'pinned']
-      return { ...row, rank, reasons }
+      return rank === undefined ? row : withRank(row, rank)
     })
 }

@@ -173,7 +173,8 @@ const ACTION =
       </div>
 
       <div class="flex items-center justify-end gap-1 px-1">
-        <p v-if="isSaving" class="mr-auto px-2 text-xs">Saving…</p>
+        <!-- Comes and goes by itself, so it must never be what a finger is on. -->
+        <p v-if="isSaving" class="pointer-events-none mr-auto px-2 text-xs">Saving…</p>
         <template v-if="!done">
           <button
             v-if="canFinish"

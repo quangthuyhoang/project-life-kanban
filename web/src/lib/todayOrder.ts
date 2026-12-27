@@ -52,15 +52,29 @@ export function planRanks(
     previous = rank
   })
 
-  const isCrowded = ranks.some(
-    (rank, index) => rank - (ranks[index - 1] ?? -Infinity) < MIN_RANK_GAP,
-  )
+  const isCrowded =
+    ranks.some((rank, index) => rank - (ranks[index - 1] ?? -Infinity) < MIN_RANK_GAP) ||
+    landsOnAnother(shown, writes)
   if (!isCrowded) return writes
   // Rare: write the whole head past every rank in use, so no write lands next to another.
   let last = Math.max(0, ...shown.flatMap((row) => row.rank ?? []))
   return head.map((row) => {
     last = positionBetween(last, null)
     return { cardId: row.card_id, rank: last }
+  })
+}
+
+/**
+ * Whether a write would be put on a rank another card still holds when it is made: the server
+ * renumbers then, and the writes after it would no longer mean what they were planned to.
+ */
+function landsOnAnother(shown: readonly Ranked[], writes: readonly RankWrite[]): boolean {
+  const held = new Map(shown.map((row) => [row.card_id, row.rank]))
+  return writes.some(({ cardId, rank }) => {
+    held.set(cardId, rank)
+    return [...held].some(
+      ([id, other]) => id !== cardId && other !== null && Math.abs(other - rank) < MIN_RANK_GAP,
+    )
   })
 }
 

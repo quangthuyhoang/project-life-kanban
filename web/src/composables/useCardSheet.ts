@@ -267,6 +267,10 @@ export function useCardSheet(target: Target): CardSheet {
     if (result.status === 'abandoned') return
     const landed =
       result.status === 'saved' ? result.card : result.current && isDone(result.current)
+    // A save that landed reads as the form did, so it is seen even if the sheet has gone.
+    if (landed && result.status === 'failed' && result.current && (sent || opened === session)) {
+      board.noteSaved(card.id, result.current.version)
+    }
     if (opened !== session) {
       if (result.status !== 'failed' || landed) return
       const projectId = card.project_id
