@@ -270,9 +270,9 @@ Claude adds the custom connector → discovers `/.well-known/oauth-protected-res
 web/src/
   main.ts · router.ts
   api/          client.ts (writes → FastAPI) + generated API and DB types
-  stores/       auth · me · projects · serverStatus (board · today · realtime planned)
+  stores/       auth · me · projects · serverStatus · today (board · realtime planned)
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow,
-                usePausedReason, Realtime subscriptions
+                usePausedReason, useRefreshOnVisible, Realtime subscriptions
   lib/          pure helpers: dates (dates/timezones), priority, position midpoints
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView · SettingsView
@@ -280,7 +280,7 @@ web/src/
   components/   KanbanColumn · CardItem · CardSheet (bottom sheet)
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
                 BottomSheet (shared modal sheet) · CardBadges (due, critical, priority)
-                PausedNotice
+                PausedNotice · TodayItem
 ```
 
 **Mobile UX**
