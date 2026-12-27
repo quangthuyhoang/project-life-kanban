@@ -837,13 +837,14 @@ export interface operations {
           'application/json': components['schemas']['ErrorResponse']
         }
       }
-      /** @description Validation Error */
+      /** @description Invalid reference, or a badly shaped request */
       422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json':
+            components['schemas']['ErrorResponse'] | components['schemas']['HTTPValidationError']
         }
       }
       /** @description Token signing keys unreachable; retry, do not sign out */
@@ -1408,13 +1409,14 @@ export interface operations {
           'application/json': components['schemas']['ErrorResponse']
         }
       }
-      /** @description Validation Error */
+      /** @description Invalid reference, or a badly shaped request */
       422: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['HTTPValidationError']
+          'application/json':
+            components['schemas']['ErrorResponse'] | components['schemas']['HTTPValidationError']
         }
       }
       /** @description Token signing keys unreachable; retry, do not sign out */

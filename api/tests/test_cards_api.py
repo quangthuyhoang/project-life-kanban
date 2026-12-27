@@ -191,3 +191,20 @@ def test_openapi_declares_the_error_body() -> None:
     for status in ("403", "404", "409"):
         schema = operation["responses"][status]["content"]["application/json"]["schema"]
         assert schema["$ref"].endswith("/ErrorResponse")
+
+
+def test_openapi_declares_both_422_bodies_only_where_both_happen() -> None:
+    spec = create_app().openapi()
+
+    bodies: dict[tuple[str, str], set[str]] = {}
+    for path, operations in spec["paths"].items():
+        for method, operation in operations.items():
+            if response := operation["responses"].get("422"):
+                schema = response["content"]["application/json"]["schema"]
+                refs = schema.get("anyOf", [schema])
+                bodies[method, path] = {ref["$ref"].rsplit("/", 1)[-1] for ref in refs}
+
+    both = {key for key, names in bodies.items() if names != {"HTTPValidationError"}}
+    assert both == {("post", "/api/projects/{project_id}/cards"), ("patch", "/api/cards/{card_id}")}
+    assert all(bodies[key] == {"ErrorResponse", "HTTPValidationError"} for key in both)
+    assert {"ErrorResponse", "HTTPValidationError"} <= set(spec["components"]["schemas"])
