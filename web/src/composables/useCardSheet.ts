@@ -1,9 +1,26 @@
 // State behind the card sheet: loads the open card, holds what the user typed and runs the board
-// store's writes, keeping typed text whenever the card changed underneath.
-import { computed, ref, shallowRef, watch, type ComputedRef, type Ref, type ShallowRef } from 'vue'
-import { describeChanges, draftChanges, rebaseDraft, toDraft, type CardDraft } from '@/lib/cardForm'
-import { useBoardStore, type Member, type WriteResult } from '@/stores/board'
-import type { Card } from '@/api/types'
+// store's writes. Typed text is never dropped, and nothing the user hasn't been shown is replaced.
+import {
+  computed,
+  onScopeDispose,
+  ref,
+  shallowRef,
+  watch,
+  type ComputedRef,
+  type Ref,
+  type ShallowRef,
+} from 'vue'
+import {
+  describeChanges,
+  draftChanges,
+  isSameDraft,
+  mergeDraft,
+  toDraft,
+  type CardDraft,
+} from '@/lib/cardForm'
+import { useCardAdd, type CardAdd } from '@/composables/useCardAdd'
+import { useBoardStore, type Member, type Unsaved, type WriteResult } from '@/stores/board'
+import type { Card, CardChanges } from '@/api/types'
 
 export type CardDetail =
   | { readonly status: 'loading' }
@@ -22,29 +39,40 @@ export interface SheetProblem {
   /** The control it belongs next to. */
   readonly area: 'save' | 'move' | 'complete'
   readonly message: string
-  /** What differs on the server, one sentence each. */
+  /** What others changed that the user has not yet saved over or discarded, a sentence each. */
   readonly changes: readonly string[]
-  /** The server's notes, when they differ from the typed ones that are about to replace them. */
+  /** The server's notes, when typed ones are about to replace them. */
   readonly theirNotes: string | null
 }
 
-export interface CardSheet {
+interface Failure {
+  readonly area: SheetProblem['area']
+  readonly message: string
+  /** The server said the card was out of date. */
+  readonly isStale: boolean
+}
+
+/** Others' changes, gathered until the user saves or discards. */
+interface Unresolved {
+  readonly lines: ReadonlyMap<string, string>
+  readonly notes: string | null
+}
+
+export interface CardSheet extends CardAdd {
   readonly detail: ShallowRef<CardDetail>
-  readonly problem: ShallowRef<SheetProblem | null>
+  readonly problem: ComputedRef<SheetProblem | null>
   /** Good news worth announcing. */
   readonly notice: Ref<string>
   readonly isSaving: ComputedRef<boolean>
+  /** Whether closing would lose something that is neither saved nor on its way. */
   readonly isDirty: ComputedRef<boolean>
-  readonly newTitle: Ref<string>
-  readonly addProblems: ShallowRef<readonly string[]>
-  /** A write that failed after its sheet was gone. */
+  /** A move or add that failed after its sheet was gone. */
   readonly boardProblem: Ref<string>
   setDraft: (draft: CardDraft) => void
   retry: () => void
   save: () => Promise<void>
   move: (columnId: string) => Promise<void>
   complete: () => Promise<void>
-  add: () => Promise<void>
   /** Throws away what was typed. */
   discard: () => void
 }
@@ -58,35 +86,70 @@ interface Target {
   readonly timeZone: () => string
 }
 
+interface Write {
+  readonly area: SheetProblem['area']
+  readonly send: () => Promise<WriteResult>
+  /** Whether a card already has what was asked for, so that a lost answer doesn't matter. */
+  readonly isDone: (card: Card) => boolean
+  /** The form as it was sent, for a save. */
+  readonly sent?: CardDraft
+}
+
+// The request field for each field a change is described by.
+const SENT_AS: Readonly<Record<string, keyof CardChanges>> = {
+  title: 'title',
+  notes: 'body_md',
+  due: 'due_at',
+  priority: 'priority',
+  assignee: 'assignee_id',
+  critical: 'critical',
+  reason: 'critical_reason',
+}
+
+const NO_CHANGES: Unresolved = { lines: new Map(), notes: null }
+
 export function useCardSheet(target: Target): CardSheet {
   const board = useBoardStore()
   const detail = shallowRef<CardDetail>({ status: 'loading' })
-  const problem = shallowRef<SheetProblem | null>(null)
+  const failure = shallowRef<Failure | null>(null)
+  const unresolved = shallowRef<Unresolved>(NO_CHANGES)
+  /** The form as last sent, while that save is on its way. */
+  const inFlight = shallowRef<CardDraft | null>(null)
   const notice = ref('')
   const savingCount = ref(0)
-  const newTitle = ref('')
-  const addProblems = shallowRef<readonly string[]>([])
   const boardProblem = ref('')
+  const adding = useCardAdd({
+    ...target,
+    onLateFailure: (message) => (boardProblem.value = message),
+  })
   // Which opening of the sheet a late answer belongs to.
-  let cardSession = 0
-  let addSession = 0
+  let session = 0
+  onScopeDispose(() => (session += 1))
 
-  async function loadCard(): Promise<void> {
-    const session = ++cardSession
-    const cardId = target.cardId()
-    problem.value = null
+  function reset(): void {
+    failure.value = null
+    unresolved.value = NO_CHANGES
+    inFlight.value = null
     notice.value = ''
     savingCount.value = 0
+  }
+
+  async function loadCard(): Promise<void> {
+    const opened = ++session
+    const cardId = target.cardId()
+    reset()
     detail.value = { status: 'loading' }
     if (cardId === null) return
     boardProblem.value = ''
     const projectId = target.projectId()
+    // A save from an earlier opening may still be on its way: what is read now may not have it.
+    const earlier = board.hasPendingWrites(cardId) ? board.settled(cardId) : null
     try {
       const [card, members] = await Promise.all([
         board.readCard(cardId),
         board.readMembers(projectId).catch((error: unknown) => error),
       ])
-      if (session !== cardSession) return
+      if (opened !== session) return
       if (!card || card.project_id !== projectId.toLowerCase()) {
         detail.value = { status: 'missing' }
         return
@@ -95,17 +158,38 @@ export function useCardSheet(target: Target): CardSheet {
       if (!Array.isArray(members)) throw members
       const timeZone = target.timeZone()
       detail.value = { status: 'ready', card, draft: toDraft(card, timeZone), members, timeZone }
+      restore()
     } catch {
-      if (session === cardSession) detail.value = { status: 'error' }
+      if (opened === session) detail.value = { status: 'error' }
+      return
     }
+    if (earlier) await catchUp(opened, cardId, earlier)
+  }
+
+  /** Brings an open form up to date once an earlier save has been answered. */
+  async function catchUp(opened: number, cardId: string, earlier: Promise<void>): Promise<void> {
+    await earlier
+    if (opened !== session) return
+    const latest = await board.readCard(cardId).catch(() => null)
+    if (opened !== session || !latest) return
+    const changed = absorb(latest)
+    const current = detail.value
+    if (!changed || current.status !== 'ready') return
+    // Only worth saying where it meets something typed: elsewhere the form just shows it.
+    const typed = draftChanges(current.draft, current.card, current.timeZone)
+    const isClash = [...changed.lines.keys()].some((field) => {
+      const sent = SENT_AS[field]
+      return sent !== undefined && sent in typed
+    })
+    if (!isClash) return
+    remember(changed)
+    const message = 'This card changed after you opened it.'
+    failure.value = { area: 'save', message, isStale: true }
   }
 
   watch([target.projectId, target.cardId], loadCard, { immediate: true })
 
   watch(target.addingColumnId, (columnId) => {
-    addSession += 1
-    newTitle.value = ''
-    addProblems.value = []
     if (columnId !== null) boardProblem.value = ''
   })
 
@@ -113,75 +197,121 @@ export function useCardSheet(target: Target): CardSheet {
   watch(target.timeZone, (timeZone) => {
     const current = detail.value
     if (current.status !== 'ready') return
-    const { card, draft } = current
-    const next = rebaseDraft(draft, card, card, current.timeZone, timeZone)
-    detail.value = { ...current, draft: next, timeZone }
+    const seen = toDraft(current.card, current.timeZone)
+    const draft = mergeDraft(current.draft, seen, toDraft(current.card, timeZone))
+    detail.value = { ...current, draft, timeZone }
   })
 
-  /** Bases the form on a newer copy of the card, keeping typed text. */
-  function advance(next: Card): void {
+  /**
+   * Bases the form on a newer copy of the card, keeping what was typed since `seen`. Returns what
+   * differs from the copy it had, or null if this one is older.
+   */
+  function absorb(next: Card, seen?: CardDraft): Unresolved | null {
     const current = detail.value
-    if (current.status !== 'ready' || next.version < current.card.version) return
-    const draft = rebaseDraft(current.draft, current.card, next, current.timeZone)
-    detail.value = { ...current, card: next, draft }
-  }
-
-  function changesSince(next: Card): string[] {
-    const current = detail.value
-    if (current.status !== 'ready') return []
-    return describeChanges(current.card, next, {
+    if (current.status !== 'ready' || next.version < current.card.version) return null
+    const { card, timeZone } = current
+    const before = toDraft(card, timeZone)
+    const after = toDraft(next, timeZone)
+    const lines = describeChanges(card, next, {
       columns: board.state.status === 'ready' ? board.state.columns : [],
       members: current.members,
-      timeZone: current.timeZone,
+      timeZone,
     })
+    const draft = mergeDraft(current.draft, seen ?? before, after)
+    if (inFlight.value) inFlight.value = mergeDraft(inFlight.value, before, after)
+    detail.value = { ...current, card: next, draft }
+    return { lines, notes: lines.has('notes') ? after.notes : null }
   }
 
-  async function run(area: SheetProblem['area'], write: () => Promise<WriteResult>): Promise<void> {
+  function remember(changed: Unresolved): void {
+    unresolved.value = {
+      lines: new Map([...unresolved.value.lines, ...changed.lines]),
+      notes: changed.notes ?? unresolved.value.notes,
+    }
+  }
+
+  /** Puts back text whose save failed after the sheet that held it had gone. */
+  function restore(): void {
     const current = detail.value
     if (current.status !== 'ready') return
-    const session = cardSession
-    const { title } = current.card
-    problem.value = null
+    const lost = board.unsaved.find((entry) => entry.card.id === current.card.id)
+    if (!lost) return
+    board.dropUnsaved(lost.card.id)
+    const { card, timeZone } = current
+    const typed = mergeDraft(lost.draft, toDraft(lost.card, timeZone), toDraft(card, timeZone))
+    // What has been typed in this opening wins over what was lost from the earlier one.
+    const draft = mergeDraft(current.draft, toDraft(card, timeZone), typed)
+    detail.value = { ...current, draft }
+    const lines = describeChanges(lost.card, card, {
+      columns: board.state.status === 'ready' ? board.state.columns : [],
+      members: current.members,
+      timeZone,
+    })
+    remember({ lines, notes: lines.has('notes') ? toDraft(card, timeZone).notes : null })
+    failure.value = { area: 'save', message: lost.message, isStale: false }
+  }
+
+  // Such a save can also fail while the card is open again.
+  watch(() => board.unsaved, restore)
+
+  function lose(entry: Omit<Unsaved, 'message'>, title: string, message: string): void {
+    board.keepUnsaved({ ...entry, message: `“${title}” was not saved. ${message}` })
+  }
+
+  async function run({ area, send, isDone, sent }: Write): Promise<void> {
+    const current = detail.value
+    if (current.status !== 'ready') return
+    const opened = session
+    const { card } = current
     notice.value = ''
     savingCount.value += 1
-    const result = await write()
+    if (sent) inFlight.value = sent
+    const result = await send()
     if (result.status === 'abandoned') return
-    if (session !== cardSession) {
-      if (result.status === 'failed') boardProblem.value = `“${title}”: ${result.message}`
+    const landed =
+      result.status === 'saved' ? result.card : result.current && isDone(result.current)
+    if (opened !== session) {
+      if (result.status !== 'failed' || landed) return
+      if (sent) {
+        const entry = { projectId: card.project_id, card, draft: sent }
+        lose(entry, card.title, result.message)
+      } else boardProblem.value = `“${card.title}”: ${result.message}`
       return
     }
     savingCount.value -= 1
     const now = detail.value
     if (now.status !== 'ready') return
-    if (result.status === 'saved') {
+    const saved = result.status === 'saved' ? result.card : result.current
+    if (landed && saved) {
       // Completing an already-done card answers with whatever others have made of it since.
-      const others = area === 'complete' && result.card.version > now.card.version + 1
-      const changes = others ? changesSince(result.card) : []
-      advance(result.card)
+      const isOthers = area === 'complete' && saved.version > now.card.version + 1
+      const changed = absorb(saved, sent)
+      const others = isOthers && changed ? [...changed.lines.values()] : []
+      if (sent) inFlight.value = null
+      if (area === 'save') {
+        unresolved.value = NO_CHANGES
+        failure.value = null
+      } else if (failure.value && failure.value.area !== 'save') {
+        // A save that failed is still not saved. Others' changes stay until a save or a discard.
+        const message = 'This card was changed somewhere else.'
+        failure.value = unresolved.value.lines.size
+          ? { area: 'save', message, isStale: true }
+          : null
+      }
       const done = { save: 'Saved.', move: 'Moved.', complete: 'Completed.' }[area]
-      notice.value = [done, ...changes].join(' ')
+      notice.value = [done, ...others].join(' ')
       return
     }
-    const { message, current: latest } = result
-    if (latest === null) {
-      const gone = `${message} What you typed is still here to copy.`
-      problem.value = { area, message: gone, changes: [], theirNotes: null }
-      return
-    }
-    if (latest === undefined) {
-      problem.value = { area, message, changes: [], theirNotes: null }
-      return
-    }
-    const changes = changesSince(latest)
-    const notesChanged = latest.body_md !== now.card.body_md
-    advance(latest)
-    const after = detail.value
-    const isOverwriting = after.status === 'ready' && after.draft.notes !== latest.body_md
-    problem.value = {
+    if (result.status !== 'failed') return
+    if (sent) inFlight.value = null
+    const latest = result.current
+    const gone = `${result.message} What you typed is still here to copy.`
+    const changed = latest ? absorb(latest) : null
+    if (changed) remember(changed)
+    failure.value = {
       area,
-      message,
-      changes: changes.length > 0 ? changes : ['Nothing you can see here has changed.'],
-      theirNotes: notesChanged && isOverwriting ? latest.body_md : null,
+      message: latest === null ? gone : result.message,
+      isStale: changed !== null && result.code !== null,
     }
   }
 
@@ -191,62 +321,78 @@ export function useCardSheet(target: Target): CardSheet {
     return draftChanges(current.draft, current.card, current.timeZone)
   })
 
+  const isDirty = computed(() => {
+    if (target.addingColumnId() !== null) return adding.newTitle.value.trim() !== ''
+    const current = detail.value
+    if (current.status !== 'ready') return false
+    if (inFlight.value) return !isSameDraft(current.draft, inFlight.value)
+    return Object.keys(changes.value).length > 0
+  })
+
+  const problem = computed((): SheetProblem | null => {
+    const current = detail.value
+    if (!failure.value || current.status !== 'ready') return null
+    const { area, message, isStale } = failure.value
+    const { lines, notes } = unresolved.value
+    const isOverwriting = notes !== null && current.draft.notes !== notes
+    return {
+      area,
+      message,
+      changes:
+        lines.size === 0 && isStale
+          ? ['Nothing you can see here has changed.']
+          : [...lines.values()],
+      theirNotes: isOverwriting ? notes : null,
+    }
+  })
+
   async function save(): Promise<void> {
     const current = detail.value
     if (current.status !== 'ready') return
     const edits = changes.value
     if (Object.keys(edits).length === 0) return
     if (edits.title === '') {
-      problem.value = { area: 'save', message: 'A title is needed.', changes: [], theirNotes: null }
+      failure.value = { area: 'save', message: 'A title is needed.', isStale: false }
       return
     }
-    const { id, version } = current.card
-    await run('save', () => board.updateCard(id, edits, version))
+    const { card, draft, timeZone } = current
+    await run({
+      area: 'save',
+      sent: draft,
+      send: () => board.updateCard(card.id, edits, card.version),
+      isDone: (other) => Object.keys(draftChanges(draft, other, timeZone)).length === 0,
+    })
   }
 
   async function move(columnId: string): Promise<void> {
     const current = detail.value
     if (current.status !== 'ready') return
     const { id, version } = current.card
-    await run('move', () => board.moveCard(id, columnId, { version }))
+    await run({
+      area: 'move',
+      send: () => board.moveCard(id, columnId, { version }),
+      isDone: (other) => other.column_id === columnId,
+    })
   }
 
   async function complete(): Promise<void> {
     const current = detail.value
     if (current.status !== 'ready') return
     const { id, version } = current.card
-    await run('complete', () => board.completeCard(id, version))
-  }
-
-  async function add(): Promise<void> {
-    const columnId = target.addingColumnId()
-    const title = newTitle.value.trim()
-    if (columnId === null || title === '') return
-    const session = addSession
-    newTitle.value = ''
-    const result = await board.createCard(target.projectId().toLowerCase(), columnId, title)
-    if (result.status !== 'failed') return
-    const message = `Could not add “${title}”. ${result.message}`
-    if (session !== addSession) {
-      boardProblem.value = message
-      return
-    }
-    addProblems.value = [...addProblems.value, message]
-    if (newTitle.value === '') newTitle.value = title
+    await run({
+      area: 'complete',
+      send: () => board.completeCard(id, version),
+      isDone: (other) => other.completed_at !== null,
+    })
   }
 
   return {
+    ...adding,
     detail,
     problem,
     notice,
     isSaving: computed(() => savingCount.value > 0),
-    isDirty: computed(() =>
-      target.addingColumnId() === null
-        ? Object.keys(changes.value).length > 0
-        : newTitle.value.trim() !== '',
-    ),
-    newTitle,
-    addProblems,
+    isDirty,
     boardProblem,
     setDraft(draft: CardDraft): void {
       const current = detail.value
@@ -258,9 +404,9 @@ export function useCardSheet(target: Target): CardSheet {
     save,
     move,
     complete,
-    add,
     discard(): void {
-      newTitle.value = ''
+      // Others' changes go with the sheet, which closes: loading the next card resets them.
+      adding.newTitle.value = ''
       const current = detail.value
       if (current.status !== 'ready') return
       detail.value = { ...current, draft: toDraft(current.card, current.timeZone) }

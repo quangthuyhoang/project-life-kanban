@@ -333,6 +333,8 @@ export interface components {
       critical_reason?: string | null
       /** Due At */
       due_at?: string | null
+      /** Id */
+      id?: string | null
       /** Position */
       position?: number | null
       /** Priority */

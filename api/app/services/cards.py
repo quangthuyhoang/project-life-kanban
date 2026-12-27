@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ConflictError, InvalidError, NotFoundError
@@ -32,9 +33,19 @@ async def create_card(
     project_id: UUID,
     data: CardCreate,
 ) -> Card:
-    """Add a card, by default at the end of the project's first column."""
+    """Add a card, by default at the end of the project's first column.
+
+    With `data.id`, repeating a create returns the card the first one made, unchanged.
+    """
     role = await lock_project(session, project_id, user_id)
     require(role, Action.CREATE_CARD, resource="project")
+
+    if data.id is not None:
+        existing = await session.get(Card, data.id, populate_existing=True)
+        if existing is not None:
+            if (existing.project_id, existing.created_by) != (project_id, user_id):
+                raise _id_unavailable()
+            return existing
 
     if data.column_id is None:
         column = await _first_column(session, project_id)
@@ -45,7 +56,7 @@ async def create_card(
     if data.assignee_id is not None:
         await _require_assignable(session, project_id, data.assignee_id)
 
-    fields = data.model_dump(exclude_unset=True)
+    fields = data.model_dump(exclude_unset=True, exclude={"id"})
     fields["column_id"] = column.id
     if data.position is None:
         fields["position"] = await end_position(session, column.id)
@@ -53,8 +64,18 @@ async def create_card(
         fields["completed_at"] = datetime.now(UTC)
 
     card = Card(project_id=project_id, created_by=user_id, **fields)
+    if data.id is not None:
+        card.id = data.id
     session.add(card)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as error:
+        # The same id went into another project meanwhile: its lock is not ours, so only the
+        # primary key sees it.
+        cause = error.orig.__cause__ if error.orig is not None else None
+        if getattr(cause, "constraint_name", None) != "cards_pkey":
+            raise
+        raise _id_unavailable() from error
     record_card_event(
         session,
         card_id=card.id,
@@ -309,6 +330,11 @@ async def _first_column(
         query = query.where(BoardColumn.category == category)
     query = query.order_by(BoardColumn.position, BoardColumn.id).limit(1)
     return await session.scalar(query.execution_options(populate_existing=True))
+
+
+def _id_unavailable() -> ConflictError:
+    """Says nothing about the card that has the id: it may be one the caller cannot see."""
+    return ConflictError("this card id cannot be used", code="id_unavailable")
 
 
 def _invalid_column() -> InvalidError:

@@ -1,5 +1,5 @@
 // Tests for the board store's card writes: optimistic changes, rollback, versions and refreshes.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises } from '@vue/test-utils'
 
@@ -14,7 +14,8 @@ vi.mock('@/api/client', async (original) => ({
 
 import { ApiError, completeCard, createCard, updateCard, UserChangedError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
-import { useBoardStore } from '@/stores/board'
+import { isPendingCard, READ_TIMEOUT_MS, useBoardStore } from '@/stores/board'
+import { SLOW_SAVE_MS } from '@/stores/cardWrites'
 import {
   makeColumn,
   makeFullCard,
@@ -22,6 +23,8 @@ import {
   makeProject,
   PROJECT_ID,
   CARD_ID,
+  OTHER_PROJECT_ID,
+  type FakeRequest,
 } from '@/stores/board.fixtures'
 import type { Card } from '@/api/types'
 
@@ -109,9 +112,10 @@ describe('board store writes', () => {
     ]
     await board.load(PROJECT_ID)
     calls[0]?.reject(new ApiError(0, 'Network error'))
-    expect(await first).toEqual({
+    expect(await first).toMatchObject({
       status: 'failed',
       message: 'Could not reach the server, so this may not have been saved.',
+      current: { title: 'Theirs', version: 2 },
     })
     expect(shown()).toMatchObject({ title: 'Theirs', priority: 0 })
     expect(shown(OTHER_ID)?.title).toBe('Other renamed')
@@ -277,5 +281,211 @@ describe('board store writes', () => {
     const pending = board.cards.find((card) => card.title === 'One')
     expect(await board.moveCard(pending?.id ?? '', 'doing')).toMatchObject({ status: 'failed' })
     expect(updateCard).not.toHaveBeenCalled()
+  })
+})
+
+/** Holds back one read of the cards list, answering with what the table held when it was asked. */
+function holdCardList(rows?: () => void): () => void {
+  let release = (): void => undefined
+  db.intercept = (request: FakeRequest) => {
+    if (request.table !== 'cards' || request.isSingle) return null
+    db.intercept = null
+    const answer = (): unknown => db.answer(request)
+    const stale = rows ? null : answer()
+    return new Promise((resolve) => (release = () => resolve((stale ?? answer()) as never)))
+  }
+  return () => release()
+}
+
+describe('which copy of a card wins', () => {
+  it('never lets an older answer replace a newer card', async () => {
+    const calls = hold(updateCard)
+    const board = await loaded()
+    const result = board.updateCard(CARD_ID, { title: 'Mine' })
+    await flushPromises()
+    db.tables.cards = [{ ...makeFullCard({ title: 'Theirs, later', version: 3 }) }]
+    await board.load(PROJECT_ID)
+    calls[0]?.resolve(makeFullCard({ title: 'Mine', version: 2 }))
+    await result
+    expect(shown()).toMatchObject({ title: 'Theirs, later', version: 3 })
+  })
+
+  it('never lets an answer beat a newer card from a load that was under way', async () => {
+    vi.mocked(updateCard).mockResolvedValue(makeFullCard({ title: 'Mine', version: 2 }))
+    const board = await loaded()
+    const release = holdCardList(() => undefined)
+    const refresh = board.load(PROJECT_ID)
+    await board.updateCard(CARD_ID, { title: 'Mine' })
+    db.tables.cards = [{ ...makeFullCard({ title: 'Theirs, later', version: 3 }) }]
+    release()
+    await refresh
+    expect(shown()?.title).toBe('Theirs, later')
+  })
+
+  it("keeps an answer for one project out of another's board", async () => {
+    const calls = hold(updateCard)
+    const board = await loaded()
+    db.tables.projects?.push({ ...makeProject({ id: OTHER_PROJECT_ID, name: 'Work' }) })
+    const result = board.updateCard(CARD_ID, { title: 'Mine' })
+    await flushPromises()
+    const release = holdCardList()
+    const next = board.load(OTHER_PROJECT_ID)
+    calls[0]?.resolve(makeFullCard({ title: 'Mine', version: 2 }))
+    await result
+    release()
+    await next
+    expect(board.cards).toEqual([])
+  })
+
+  it("never adds a late answer to another project's board", async () => {
+    const calls = hold(updateCard)
+    const board = await loaded()
+    db.tables.projects?.push({ ...makeProject({ id: OTHER_PROJECT_ID, name: 'Work' }) })
+    const result = board.updateCard(CARD_ID, { title: 'Mine' })
+    await flushPromises()
+    await board.load(OTHER_PROJECT_ID)
+    calls[0]?.resolve(makeFullCard({ title: 'Mine', version: 2 }))
+    await result
+    expect(board.cards).toEqual([])
+  })
+
+  it('reads the role again after a 403', async () => {
+    vi.mocked(updateCard).mockRejectedValue(new ApiError(403, 'no', { code: 'forbidden' }))
+    const board = await loaded()
+    db.tables.project_members = [makeMember('u1', 'Ann', 'viewer')]
+    await board.updateCard(CARD_ID, { title: 'x' })
+    await flushPromises()
+    expect(board.state.status === 'ready' && board.state.role).toBe('viewer')
+  })
+})
+
+describe('which version a write is sent on', () => {
+  it("does not count a completion that brought others' edits as our own version", async () => {
+    vi.mocked(completeCard).mockResolvedValue(
+      makeFullCard({ column_id: 'done', title: 'Theirs', version: 5 }),
+    )
+    vi.mocked(updateCard).mockRejectedValue(conflict)
+    const board = await loaded()
+    await board.completeCard(CARD_ID, 1)
+    await board.updateCard(CARD_ID, { title: 'Mine' }, 1)
+    expect(updateCard).toHaveBeenCalledWith(CARD_ID, { title: 'Mine', version: 1 })
+  })
+
+  it('never advances a form past a write made before it read the card', async () => {
+    const calls = hold(updateCard)
+    const board = await loaded()
+    await board.readCard(CARD_ID)
+    const first = board.updateCard(CARD_ID, { body_md: 'saved paragraph' }, 1)
+    // The sheet is closed and opened again: what it reads does not have that paragraph.
+    await board.readCard(CARD_ID)
+    void board.updateCard(CARD_ID, { body_md: 'second thought' }, 1)
+    await flushPromises()
+    calls[0]?.resolve(makeFullCard({ body_md: 'saved paragraph', version: 2 }))
+    await first
+    await flushPromises()
+    expect(updateCard).toHaveBeenLastCalledWith(CARD_ID, { body_md: 'second thought', version: 1 })
+  })
+
+  it('advances a board gesture past every write of our own', async () => {
+    vi.mocked(updateCard).mockResolvedValue(makeFullCard({ version: 2 }))
+    const board = await loaded()
+    await board.updateCard(CARD_ID, { title: 'x' }, 1)
+    await board.readCard(CARD_ID)
+    await board.moveCard(CARD_ID, 'doing')
+    expect(updateCard).toHaveBeenLastCalledWith(CARD_ID, { column_id: 'doing', version: 2 })
+  })
+})
+
+describe('a write that gets no answer', () => {
+  const lost = new ApiError(0, 'Timed out')
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('shows what did land', async () => {
+    const calls = hold(updateCard)
+    const board = await loaded()
+    const result = board.updateCard(CARD_ID, { title: 'Mine' })
+    await flushPromises()
+    db.tables.cards = [{ ...makeFullCard({ title: 'Mine', version: 2 }) }]
+    calls[0]?.reject(lost)
+    expect(await result).toMatchObject({ status: 'failed', current: { title: 'Mine' } })
+    expect(shown()).toMatchObject({ title: 'Mine', version: 2 })
+  })
+
+  it('rolls back what did not, and sends the next write', async () => {
+    const calls = hold(updateCard)
+    hold(completeCard)
+    const board = await loaded()
+    const first = board.updateCard(CARD_ID, { title: 'Mine' })
+    void board.completeCard(CARD_ID)
+    await flushPromises()
+    calls[0]?.reject(lost)
+    await first
+    await flushPromises()
+    expect(shown()?.title).toBe('Fix the gate')
+    expect(completeCard).toHaveBeenCalledWith(CARD_ID, 1)
+  })
+
+  it('gives up on reading the card again, and rolls back', async () => {
+    vi.mocked(updateCard).mockRejectedValue(lost)
+    const board = await loaded()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    db.intercept = () => new Promise(() => undefined)
+    const result = board.updateCard(CARD_ID, { title: 'Mine' })
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS)
+    expect(await result).toEqual({
+      status: 'failed',
+      code: null,
+      message: 'Could not reach the server, so this may not have been saved.',
+    })
+    expect(shown()?.title).toBe('Fix the gate')
+  })
+
+  it('points out a save that takes longer than a moment', async () => {
+    const calls = hold(updateCard)
+    const board = await loaded()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const result = board.updateCard(CARD_ID, { title: 'Mine' })
+    await vi.advanceTimersByTimeAsync(SLOW_SAVE_MS - 1)
+    expect([...board.savingIds]).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect([...board.savingIds]).toEqual([CARD_ID])
+    calls[0]?.resolve(makeFullCard({ version: 2 }))
+    await result
+    expect([...board.savingIds]).toEqual([])
+  })
+})
+
+describe('adding under a client id', () => {
+  const lost = new ApiError(0, 'Network error')
+  const NEW_ID = '66666666-6666-4666-8666-666666666666'
+
+  it('uses the id from the start and sends it', async () => {
+    const calls = hold(createCard)
+    const board = await loaded()
+    void board.createCard(PROJECT_ID, 'todo', 'One', NEW_ID)
+    expect(shown(NEW_ID)).toMatchObject({ title: 'One', isPending: true })
+    expect(isPendingCard(NEW_ID)).toBe(true)
+    await flushPromises()
+    expect(createCard).toHaveBeenCalledWith(PROJECT_ID, {
+      id: NEW_ID,
+      title: 'One',
+      column_id: 'todo',
+    })
+    calls[0]?.resolve(makeFullCard({ id: NEW_ID, title: 'One' }))
+    await flushPromises()
+    expect(isPendingCard(NEW_ID)).toBe(false)
+    expect(titles('todo').filter((title) => title === 'One')).toHaveLength(1)
+  })
+
+  it('counts a lost answer as saved when the card is there', async () => {
+    vi.mocked(createCard).mockRejectedValue(lost)
+    const board = await loaded()
+    db.tables.cards?.push({ ...makeFullCard({ id: NEW_ID, title: 'One', position: 1002 }) })
+    expect(await board.createCard(PROJECT_ID, 'todo', 'One', NEW_ID)).toMatchObject({
+      status: 'saved',
+    })
   })
 })

@@ -42,6 +42,8 @@ class CardCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # Chosen by the client so that a create whose answer was lost can be sent again safely.
+    id: UUID | None = None
     title: Title
     # Null or absent: the project's first column, and the end of the column.
     column_id: UUID | None = None

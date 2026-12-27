@@ -75,6 +75,18 @@
             ],
             "title": "Due At"
           },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
           "position": {
             "anyOf": [
               {

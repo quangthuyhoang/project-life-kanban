@@ -1,21 +1,26 @@
 // Board store: one project's columns and cards, read from Supabase under RLS, and every card write
 // (optimistic here, saved through api/client.ts). Call these actions rather than the client.
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import {
-  apiErrorCode,
   completeCard as postComplete,
   createCard as postCard,
-  describeWriteError,
   updateCard as patchCard,
-  UserChangedError,
 } from '@/api/client'
 import { fetchAllRows } from '@/lib/fetchAllRows'
 import { endPosition } from '@/lib/positions'
 import { supabase } from '@/lib/supabase'
-import { isUuid } from '@/lib/uuid'
+import { within } from '@/lib/timeout'
+import { isUuid, newUuid } from '@/lib/uuid'
 import { useAuthStore } from '@/stores/auth'
+import { createCardWrites, type WriteResult } from '@/stores/cardWrites'
+import type { CardDraft } from '@/lib/cardForm'
 import type { Card, CardChanges, MemberRole, Tables } from '@/api/types'
+
+export type { WriteResult } from '@/stores/cardWrites'
+
+/** A read that takes longer than this has failed: supabase-js would wait for ever. */
+export const READ_TIMEOUT_MS = 10_000
 
 export type BoardProject = Pick<Tables<'projects'>, 'id' | 'name' | 'color'>
 
@@ -33,7 +38,10 @@ export type BoardCard = Pick<
   | 'critical_reason'
   | 'completed_at'
   | 'version'
->
+> & {
+  /** Set on the stand-in for a card the server has not confirmed yet. */
+  readonly isPending?: boolean
+}
 
 export interface Board {
   readonly project: BoardProject
@@ -56,34 +64,18 @@ export interface Member {
   readonly name: string
 }
 
-export type WriteResult =
-  | { readonly status: 'saved'; readonly card: Card }
-  | {
-      readonly status: 'failed'
-      readonly message: string
-      /**
-       * Set when the card was read again because what we had was out of date (conflict, 403,
-       * 404): the card as it is now, or null when it is gone. Undefined if it wasn't read.
-       */
-      readonly current?: Card | null
-    }
-  /** The user signed out or switched; say and undo nothing. The write may have happened. */
-  | { readonly status: 'abandoned' }
-
-/** A write that is shown but not yet answered. */
-interface PendingWrite {
-  readonly key: number
-  readonly cardId: string
-  readonly patch: Partial<BoardCard>
-  /** The stand-in shown for a card being created. */
-  readonly created: BoardCard | null
+/** What a card's sheet was holding when its save failed after the sheet had gone. */
+export interface Unsaved {
+  readonly projectId: string
+  /** The card the typed text was based on. */
+  readonly card: Card
+  readonly draft: CardDraft
+  readonly message: string
 }
 
-const PENDING_PREFIX = 'pending-'
-
-/** True for the stand-in of a card the server has not created yet: it can't be opened or moved. */
+/** True while the server has not confirmed the card: it can't be opened or moved. */
 export function isPendingCard(cardId: string): boolean {
-  return cardId.startsWith(PENDING_PREFIX)
+  return useBoardStore().isPendingCard(cardId)
 }
 
 function toBoardCard(card: Card): BoardCard {
@@ -151,26 +143,31 @@ function byPosition(a: BoardCard, b: BoardCard): number {
 export const useBoardStore = defineStore('board', () => {
   const auth = useAuthStore()
   const state = ref<BoardState>({ status: 'loading' })
-  const pending = shallowRef<readonly PendingWrite[]>([])
+  const unsaved = ref<readonly Unsaved[]>([])
 
   // Only the newest load may write, so a slow earlier board never replaces a later one.
   let latestRequest = 0
   // The project whose outcome (board, error or not found) is in `state`.
   let shownId: string | null = null
-  // Orders server answers against loads: a load must not undo one that arrived after it started.
-  let sequence = 0
+  // Server answers, kept so that a load which started before one cannot undo it.
   const answered = new Map<string, { seq: number; projectId: string; card: BoardCard }>()
-  // Per card: the version each of our own writes started from, and the one it produced.
-  const ownVersions = new Map<string, Map<number, number>>()
-  // One write at a time per card (and per column for new cards), in the order they were made.
-  const queues = new Map<string, Promise<unknown>>()
+
+  const writes = createCardWrites({
+    userId: () => auth.user?.id,
+    accept,
+    fetchCard,
+    reloadBoard: () => {
+      const board = state.value
+      if (board.status === 'ready') refresh(board.project.id).catch(() => undefined)
+    },
+  })
 
   /** The cards to show: the server's, with writes still on their way applied on top. */
   const cards = computed<readonly BoardCard[]>(() => {
     if (state.value.status !== 'ready') return []
     const columnIds = new Set(state.value.columns.map((column) => column.id))
     const shown = new Map<string, BoardCard>(state.value.cards.map((card) => [card.id, card]))
-    for (const { cardId, patch, created } of pending.value) {
+    for (const { cardId, patch, created } of writes.pending.value) {
       const card = shown.get(cardId) ?? created
       if (card && columnIds.has(card.column_id)) shown.set(cardId, { ...card, ...patch })
     }
@@ -211,7 +208,7 @@ export const useBoardStore = defineStore('board', () => {
     const next = toBoardCard(card)
     const known = answered.get(card.id)
     if (!known || known.card.version <= next.version) {
-      answered.set(card.id, { seq: ++sequence, projectId: card.project_id, card: next })
+      answered.set(card.id, { seq: writes.tick(), projectId: card.project_id, card: next })
     }
     const board = state.value
     if (board.status !== 'ready' || board.project.id !== card.project_id) return
@@ -242,7 +239,7 @@ export const useBoardStore = defineStore('board', () => {
     const id = projectId.toLowerCase()
     const isRefresh = state.value.status !== 'loading' && shownId === id
     if (!isRefresh) state.value = { status: 'loading' }
-    const since = sequence
+    const since = writes.now()
     try {
       const board = await fetchBoard(id, auth.user?.id ?? null)
       if (request !== latestRequest) return
@@ -270,110 +267,66 @@ export const useBoardStore = defineStore('board', () => {
     if (board.status === 'ready' && board.project.id === projectId) await load(projectId)
   }
 
-  /** One full card, or null when there is none for this user. Throws if it can't be read. */
-  async function readCard(cardId: string): Promise<Card | null> {
+  /** Reads one full card into the board; null when there is none for this user. */
+  async function fetchCard(cardId: string): Promise<Card | null> {
     if (!isUuid(cardId)) return null
-    const { data, error } = await supabase.from('cards').select('*').eq('id', cardId).maybeSingle()
+    const { data, error } = await within(
+      READ_TIMEOUT_MS,
+      supabase.from('cards').select('*').eq('id', cardId).maybeSingle(),
+    )
     if (error) throw error
     if (data) accept(data)
     else forget(cardId)
     return data
   }
 
+  /**
+   * The card for a form to edit, or null when there is none. Saves made from the form are sent on
+   * the version returned here. Throws if it can't be read.
+   */
+  function readCard(cardId: string): Promise<Card | null> {
+    writes.markRead(cardId)
+    return fetchCard(cardId)
+  }
+
   /** The project's members by name, for the assignee list. Throws if they can't be read. */
   async function readMembers(projectId: string): Promise<readonly Member[]> {
-    const { data, error } = await supabase
-      .from('project_members')
-      .select('user_id, profiles!project_members_user_id_fkey(display_name)')
-      .eq('project_id', projectId)
+    const { data, error } = await within(
+      READ_TIMEOUT_MS,
+      supabase
+        .from('project_members')
+        .select('user_id, profiles!project_members_user_id_fkey(display_name)')
+        .eq('project_id', projectId),
+    )
     if (error) throw error
     return data
       .map((row) => ({ userId: row.user_id, name: row.profiles.display_name }))
       .sort((a, b) => a.name.localeCompare(b.name))
   }
 
-  /** The version to send: `version`, advanced past our own writes (never anyone else's). */
-  function latestOwn(cardId: string, version: number): number {
-    const links = ownVersions.get(cardId)
-    let latest = version
-    for (let next = links?.get(latest); next !== undefined; next = links?.get(latest)) {
-      latest = next
-    }
-    return latest
-  }
-
-  function linkVersions(cardId: string, from: number, to: number): void {
-    const links = ownVersions.get(cardId) ?? new Map<number, number>()
-    ownVersions.set(cardId, links)
-    if (to > from) links.set(from, to)
-  }
-
-  function enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
-    const result = (queues.get(key) ?? Promise.resolve()).then(task)
-    queues.set(
-      key,
-      result.catch(() => undefined),
-    )
-    return result
-  }
-
-  function drop(key: number): void {
-    pending.value = pending.value.filter((write) => write.key !== key)
-  }
-
-  async function failure(error: unknown, cardId: string | null): Promise<WriteResult> {
-    const message = describeWriteError(error)
-    const code = apiErrorCode(error)
-    const isStale = code === 'version_conflict' || code === 'forbidden' || code === 'not_found'
-    // The role may be what changed, so read the board again too.
-    const board = state.value
-    if (code === 'forbidden' && board.status === 'ready') {
-      refresh(board.project.id).catch(() => undefined)
-    }
-    if (cardId === null || !isStale) return { status: 'failed', message }
-    try {
-      return { status: 'failed', message, current: await readCard(cardId) }
-    } catch {
-      return { status: 'failed', message }
-    }
-  }
-
-  /**
-   * Shows the change at once, sends it in turn, then takes the server's card. On failure only this
-   * write's change is removed: whatever else landed meanwhile stays.
-   */
-  function write(
-    queue: string,
-    cardId: string | null,
-    shown: Omit<PendingWrite, 'key'>,
-    send: () => Promise<Card>,
-  ): Promise<WriteResult> {
-    const userId = auth.user?.id
-    const key = ++sequence
-    pending.value = [...pending.value, { key, ...shown }]
-    return enqueue(queue, async (): Promise<WriteResult> => {
-      // Queued behind another write, the user may have changed: don't send it as somebody else.
-      if (auth.user?.id !== userId) return { status: 'abandoned' }
-      try {
-        const card = await send()
-        accept(card)
-        drop(key)
-        return { status: 'saved', card }
-      } catch (error) {
-        if (error instanceof UserChangedError) return { status: 'abandoned' }
-        drop(key)
-        return failure(error, cardId)
-      }
-    })
-  }
-
   function endOfColumn(columnId: string): number {
     return endPosition((cardsByColumn.value.get(columnId) ?? []).map((card) => card.position))
   }
 
-  /** Adds a card at the end of a column. */
-  function createCard(projectId: string, columnId: string, title: string): Promise<WriteResult> {
-    const id = `${PENDING_PREFIX}${sequence + 1}`
+  function isPending(cardId: string): boolean {
+    return findCard(cardId)?.isPending === true
+  }
+
+  function notReady(): Promise<WriteResult> {
+    const message = 'That card is not ready yet.'
+    return Promise.resolve({ status: 'failed', message, code: null })
+  }
+
+  /**
+   * Adds a card at the end of a column. Pass the same `id` again to retry an add whose outcome is
+   * unknown: the server then answers with the card it already made.
+   */
+  function createCard(
+    projectId: string,
+    columnId: string,
+    title: string,
+    id: string = newUuid(),
+  ): Promise<WriteResult> {
     const created: BoardCard = {
       id,
       column_id: columnId,
@@ -385,9 +338,10 @@ export const useBoardStore = defineStore('board', () => {
       critical_reason: null,
       completed_at: null,
       version: 0,
+      isPending: true,
     }
-    return write(`column:${columnId}`, null, { cardId: id, patch: {}, created }, () =>
-      postCard(projectId, { title, column_id: columnId }),
+    return writes.create(`column:${columnId}`, created, () =>
+      postCard(projectId, { id, title, column_id: columnId }),
     )
   }
 
@@ -417,8 +371,8 @@ export const useBoardStore = defineStore('board', () => {
   }
 
   /**
-   * Edits and/or moves a card. `version` is the one the user was looking at; leave it out for a
-   * change made on the board itself.
+   * Edits and/or moves a card. `version` is the one a form was showing; leave it out for a change
+   * made on the board itself.
    */
   function updateCard(
     cardId: string,
@@ -427,17 +381,19 @@ export const useBoardStore = defineStore('board', () => {
   ): Promise<WriteResult> {
     const card = findCard(cardId)
     const base = version ?? card?.version
-    if (base === undefined || isPendingCard(cardId)) {
-      return Promise.resolve({ status: 'failed', message: 'That card is not ready yet.' })
-    }
-    const shown = { cardId, patch: preview(card, changes), created: null }
-    return write(cardId, cardId, shown, async () => {
-      const sent = latestOwn(cardId, base)
-      const saved = await patchCard(cardId, { ...changes, version: sent })
-      linkVersions(cardId, sent, saved.version)
-      // Placing a card can renumber its column, which changes other cards' positions and versions.
-      if (changes.position !== undefined) refresh(saved.project_id).catch(() => undefined)
-      return saved
+    if (base === undefined || isPending(cardId)) return notReady()
+    return writes.edit({
+      cardId,
+      version: base,
+      isFromForm: version !== undefined,
+      patch: preview(card, changes),
+      send: async (sent) => {
+        const saved = await patchCard(cardId, { ...changes, version: sent })
+        // Placing a card can renumber its column, which changes other cards' positions and versions.
+        if (changes.position !== undefined) refresh(saved.project_id).catch(() => undefined)
+        return saved
+      },
+      isOurs: () => true,
     })
   }
 
@@ -456,21 +412,29 @@ export const useBoardStore = defineStore('board', () => {
   function completeCard(cardId: string, version?: number): Promise<WriteResult> {
     const card = findCard(cardId)
     const base = version ?? card?.version
-    if (base === undefined || isPendingCard(cardId)) {
-      return Promise.resolve({ status: 'failed', message: 'That card is not ready yet.' })
-    }
+    if (base === undefined || isPending(cardId)) return notReady()
     const board = state.value
     const columns = board.status === 'ready' ? board.columns : []
     const done = columns.find((column) => column.category === 'done')
     const isDone = columns.find((column) => column.id === card?.column_id)?.category === 'done'
-    const patch = done && !isDone ? preview(card, { column_id: done.id }) : {}
-    return write(cardId, cardId, { cardId, patch, created: null }, async () => {
-      const sent = latestOwn(cardId, base)
-      const saved = await postComplete(cardId, sent)
+    return writes.edit({
+      cardId,
+      version: base,
+      isFromForm: version !== undefined,
+      patch: done && !isDone ? preview(card, { column_id: done.id }) : {},
+      send: (sent) => postComplete(cardId, sent),
       // An already-done card comes back whatever version we sent, others' edits included.
-      if (saved.version === sent + 1) linkVersions(cardId, sent, saved.version)
-      return saved
+      isOurs: (saved, sent) => saved.version === sent + 1,
     })
+  }
+
+  /** Keeps typed text whose save failed after its sheet had gone, until it is shown again. */
+  function keepUnsaved(entry: Unsaved): void {
+    unsaved.value = [...unsaved.value.filter((other) => other.card.id !== entry.card.id), entry]
+  }
+
+  function dropUnsaved(cardId: string): void {
+    unsaved.value = unsaved.value.filter((entry) => entry.card.id !== cardId)
   }
 
   return {
@@ -482,6 +446,13 @@ export const useBoardStore = defineStore('board', () => {
     retry,
     readCard,
     readMembers,
+    savingIds: writes.savingIds,
+    isPendingCard: isPending,
+    hasPendingWrites: writes.hasPending,
+    settled: writes.settled,
+    unsaved,
+    keepUnsaved,
+    dropUnsaved,
     createCard,
     updateCard,
     moveCard,

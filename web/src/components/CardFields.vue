@@ -31,11 +31,6 @@ function textOf(event: Event): string {
     : ''
 }
 
-function setDate(event: Event): void {
-  const dueDate = textOf(event)
-  set(dueDate ? { dueDate } : { dueDate, dueTime: '' })
-}
-
 const PRIORITIES = [0, 1, 2, 3] as const
 const FIELD =
   'min-h-11 w-full min-w-0 rounded-lg border border-neutral-400 bg-white px-3 text-base disabled:opacity-70 dark:border-neutral-500 dark:bg-neutral-900'
@@ -90,7 +85,7 @@ const FIELD =
           :class="FIELD"
           :value="draft.dueDate"
           :disabled="isReadOnly"
-          @input="setDate"
+          @input="set({ dueDate: textOf($event) })"
         />
       </div>
       <div class="flex min-w-0 flex-1 flex-col gap-1">

@@ -300,7 +300,7 @@ web/src/
 - Moving across columns uses a **"Move to…" bottom sheet**, which is more reliable than dragging across columns on a phone. Desktop gets full drag-and-drop.
 - A card opens at `/projects/:projectId?card=<id>` (so Back closes it, and other screens can link to it). "Move to…" and the unsaved-changes question replace the sheet's content; there is never a second dialog on top.
 
-**Card writes** are actions on the board store (`createCard`, `updateCard`, `moveCard`, `completeCard`). The change shows at once as a layer over the server's cards, so a failure removes only that write's change and a refresh can't undo it. Writes to one card are sent one at a time, each on the version the previous one returned; anybody else's change still answers `409`, and the sheet then keeps the typed text and says what changed. A write that sends a `position` reloads the board afterwards, because the server may have renumbered the column.
+**Card writes** are actions on the board store (`createCard`, `updateCard`, `moveCard`, `completeCard`). The change shows at once as a layer over the server's cards, so a failure removes only that write's change and a refresh can't undo it. Writes to one card are sent one at a time, each on the version the previous one returned; anybody else's change still answers `409`, and the sheet then keeps the typed text and says what changed. A write that sends a `position` reloads the board afterwards, because the server may have renumbered the column. A form's save only follows writes made since it last read the card, so it is never applied over content it has not shown. Requests to the API are abandoned after 20 s (a sleeping home computer never answers); the card is then read again, since the write may have landed. A save slower than a second is marked on the board.
 
 **Card notes** are Markdown with raw HTML off, no images, links limited to http, https and mailto, and the output sanitized. `CardNotes.vue` is the only place that uses `v-html`.
 
@@ -332,6 +332,8 @@ api/tests/         pytest: services, permissions per role, issue mapping
 supabase/tests/    pgTAP (`supabase test db`): schema, signup defaults, RLS, today_candidates
 api/Dockerfile     same image runs at home now, on Fly.io later
 ```
+
+**Repeating a create.** `CardCreate` takes an optional `id` chosen by the client. Sending the same create again (a lost answer, or a browser resending the request) returns the card the first one made, with no second event. An id held by any other card (another project, or another member's) is `409 id_unavailable`, which says nothing about that card.
 
 **Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
 
