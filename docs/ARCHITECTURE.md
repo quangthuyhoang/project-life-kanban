@@ -173,7 +173,7 @@ Left out: cards of archived projects, and cards U pinned to a later day than D (
 
 **Undo** (after done or tomorrow; the newest action only) restores column, position, due date and pins through the ordinary endpoints: the card on the version the action returned, so anybody else's change answers `409` and nothing is overwritten. The web app reads the card and pins just before each action to know what to put back. It is not offered where the role can't move the card back.
 
-**Progress:** "3 of 8 done" from the list on screen, and a ring per project from `week_progress()` (security invoker): cards completed since Monday in U's timezone against open cards due by Sunday or in progress, whoever they are assigned to. A recent-activity strip from `card_events` comes with comments.
+**Progress:** "3 of 8 done" from the list on screen, and a ring per project from `week_progress()` (security invoker): cards completed since Monday in U's timezone against open cards due by Sunday or in progress, whoever they are assigned to. Under it, one line with the latest `card_events` entry across the user's projects (reorders within a column left out) opens that card.
 
 Other members' cards show up in your Today view only when assigned to you. Your pins and ranks are never visible to others.
 
@@ -284,17 +284,18 @@ web/src/
   api/          client.ts (writes → FastAPI) + generated API and DB types
                 card writes are called through the board store's actions, not from screens
   stores/       auth · me · projects · board · projectAdmin (project and column writes) · today
-                · failures (writes that failed out of sight) · serverStatus (realtime planned)
+                · comments · activity (card_events) · failures (writes that failed out of sight)
+                · serverStatus (realtime planned)
                 cardWrites, todayWrites and writeQueue are helpers for the write stores, not stores
                 appPinia.ts discards every store but auth and serverStatus when the user changes
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
                 useRefreshOnResume, useCurrentColumn, useIsOverflowing, useCardSheet, useCardRoute,
-                useDiscardQuestion, useSwipe,
+                useDiscardQuestion, useCardThread, useActivityFeed, useSwipe,
                 Realtime subscriptions
   lib/          pure helpers: dates (dates/timezones), priority, positions (midpoints),
                 permissions (mirrors §7 to disable controls), cardForm, projectForm, columnForm,
                 palette, projectTemplates, columnCategories, markdown (+ sanitizer),
-                todayList, todayOrder, uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
+                todayList, todayOrder, activity (event → sentence), people, uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView (with BoardSettings) · SettingsView
                 FailureCentre (in the app shell; what was not saved)
@@ -302,6 +303,8 @@ web/src/
   components/   TodayItem · TodayCardSheet · TodayProgress · TodayPinButton · UndoToast
                 KanbanColumn · CardItem · CardSheet (bottom sheet) with CardFields, CardAddForm,
                 CardMoveList, CardProblem · CardNotes (rendered Markdown, lazy)
+                CardDiscussion (CardComments + ActivityFeed, below the card's fields)
+                ProjectActivity (board header button and sheet) · TodayActivity (latest line)
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
                 BottomSheet (shared modal sheet) · DiscardQuestion · CardBadges (due, critical, priority)
                 NewProjectSheet, ProjectSettingsSheet (with ProjectFields) · ColumnsSheet
@@ -320,13 +323,17 @@ web/src/
 
 **Project and column writes** are actions on the `projectAdmin` store. Renames, colors, icons and column moves show at once and roll back on failure; creating, archiving, restoring and category changes wait for the server. Writes to one project are sent one at a time; card and project writes share that queue (`stores/writeQueue.ts`), which also marks a save slower than a second. A queued column move is worked out from the server's columns when it is sent, so it survives a renumber. A request with no answer may still have landed, so the row is read before anything is said: an update found on the server counts as saved. A create is sent under a client id and, unanswered, sent once more under the same one; only if that fails too and the row isn't there is the user told it may have been created. The store keeps the id for the same request until it succeeds, and knows which creates are on their way, so a form stays disabled after its screen is left and reopened. These rows have no `version`, so the server's answer is handed to the board store, which keeps it over any load that started earlier. A change to or from the `done` category asks first and reloads the board.
 
-**Nothing fails silently.** A failed write is said by the sheet or form that made it. If that has gone (closed, navigated away, or closed because the user stopped being an owner), it goes into the `failures` store instead, and `FailureCentre` shows it in the app shell's header on every signed-in screen until dismissed or resolved: what was lost, with "Open card" (a failed save's text goes back into the form), "Try again" (an add or a create, under the same id; a pin or unpin), "Open board" or "Open Today". It is announced politely. The list and pending writes are in memory only, so the browser is asked to confirm before the page is left while either exists (iOS Safari ignores this), and it is cleared when the user changes. A new write path must report there too.
+**Comments** are read and written by the `comments` store, under the card's fields. They load when the sheet opens, without holding up the fields. A post or an edit of one's own note shows at once and is sent in turn per card; a post goes out under a client id, so the same text sent again is never a second note. An unanswered write is looked up before it is called failed. A failed one puts the text back in its box while the sheet shows that card, and otherwise goes to the `failures` store with "Try again" (an edit is not tried again over a later change) and "Open card", which puts the text back. Typed text lives in the store, survives the sheet switching its content, and counts as unsaved for the discard question. Every member may comment; paused changes and archived projects turn the box off. Comment text goes through the same sanitizing renderer as card notes.
+
+**Activity** is `card_events` read newest first, 25 at a time, keyset by `id`, with moves that only changed `position` filtered out in the query. `lib/activity.ts` turns a row into a sentence and takes anything: an unknown kind or an odd `diff` gives a general one. Names of columns and members are read alongside. It is shown per card (read when the part is opened), per project (a sheet from the board header, closed by Back) and as one line on Today, which is absent if it can't be read.
+
+**Nothing fails silently.** A failed write is said by the sheet or form that made it. If that has gone (closed, navigated away, or closed because the user stopped being an owner), it goes into the `failures` store instead, and `FailureCentre` shows it in the app shell's header on every signed-in screen until dismissed or resolved: what was lost, with "Open card" (a failed save's text goes back into the form), "Try again" (an add, a create or a comment, under the same id; a pin or unpin), "Open board" or "Open Today". It is announced politely. The list and pending writes are in memory only, so the browser is asked to confirm before the page is left while either exists (iOS Safari ignores this), and it is cleared when the user changes. A new write path must report there too.
 
 **Closing a sheet** never drops typed text without asking (`DiscardQuestion`), and Back is one more way of closing it. The card sheet has an entry in the history (`?card=`, `useCardRoute`); the "Columns" and "Project settings" sheets have none, so while one is open a navigation closes it and stays on the board.
 
 **Owner controls** are on the Projects screen ("New project", and Restore in the collapsed "Archived" list) and in the board header ("Columns" and "Project settings" sheets). A board of an archived project is read-only: card controls are turned off the same way as while changes are paused, with that as the reason. Project colors are picked from `lib/palette.ts` (at least 3:1 on both themes); a color from elsewhere is kept until changed. The column names shown for each template mirror the SQL function `create_default_columns`, and a test compares them.
 
-**Card notes** are Markdown with raw HTML off, no images, links limited to http, https and mailto, and the output sanitized. `CardNotes.vue` is the only place that uses `v-html`.
+**Card notes** and comments are Markdown with raw HTML off, no images, links limited to http, https and mailto, and the output sanitized. `CardNotes.vue` is the only place that uses `v-html`.
 
 **PWA:** installable, app shell cached, last-loaded data viewable offline (read-only).
 
@@ -357,7 +364,7 @@ supabase/tests/    pgTAP (`supabase test db`): schema, signup defaults, RLS, tod
 api/Dockerfile     same image runs at home now, on Fly.io later
 ```
 
-**Repeating a create.** `CardCreate` takes an optional `id` chosen by the client. Sending the same create again (a lost answer, or a browser resending the request) returns the card the first one made, with no second event. An id held by any other card (another project, or another member's) is `409 id_unavailable`, which says nothing about that card. `ProjectCreate` and `ColumnCreate` take the same optional `id`: a project repeats for its creator, while still a member; a column for an owner of the same project. A repeated project create adds no second set of columns.
+**Repeating a create.** `CommentCreate` takes an optional `id` too: a repeat by the same author on the same card returns the note with no second `commented` event, and any other use of the id is `409 id_unavailable`. `CardCreate` takes an optional `id` chosen by the client. Sending the same create again (a lost answer, or a browser resending the request) returns the card the first one made, with no second event. An id held by any other card (another project, or another member's) is `409 id_unavailable`, which says nothing about that card. `ProjectCreate` and `ColumnCreate` take the same optional `id`: a project repeats for its creator, while still a member; a column for an owner of the same project. A repeated project create adds no second set of columns.
 
 **Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
 

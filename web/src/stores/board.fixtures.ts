@@ -79,6 +79,13 @@ export interface FakeRequest {
   readonly order: string[]
   /** `lte` filters, as column and upper bound. */
   readonly upTo: Record<string, string>
+  /** `lt` filters on numbers. */
+  readonly below: Record<string, number>
+  /** `or` and `not` filters, kept as written: the fake does not apply them. */
+  readonly other: string[]
+  limit: number | null
+  /** By `id`, newest first. */
+  isDescending: boolean
   range: readonly [number, number] | null
   isSingle: boolean
 }
@@ -108,10 +115,12 @@ export function createFakeDb() {
       const rows = (tables[request.table] ?? []).filter(
         (row) =>
           Object.entries(request.filters).every(([column, value]) => row[column] === value) &&
-          Object.entries(request.upTo).every(([column, bound]) => String(row[column]) <= bound),
+          Object.entries(request.upTo).every(([column, bound]) => String(row[column]) <= bound) &&
+          Object.entries(request.below).every(([column, bound]) => Number(row[column]) < bound),
       )
+      if (request.isDescending) rows.sort((a, b) => Number(b.id) - Number(a.id))
       if (request.isSingle) return { data: rows[0] ?? null, error: null, count: null }
-      const [from, to] = request.range ?? [0, rows.length]
+      const [from, to] = request.range ?? [0, (request.limit ?? rows.length + 1) - 1]
       const page = rows.slice(from, Math.min(to + 1, from + db.maxRows))
       return { data: page, error: null, count: rows.length }
     },
@@ -122,6 +131,10 @@ export function createFakeDb() {
         filters: {},
         order: [],
         upTo: {},
+        below: {},
+        other: [],
+        limit: null,
+        isDescending: false,
         range: null,
         isSingle: false,
       }
@@ -141,8 +154,28 @@ export function createFakeDb() {
         is() {
           return builder
         },
-        order(column: string) {
+        order(column: string, options?: { ascending?: boolean }) {
           request.order.push(column)
+          if (options?.ascending === false) request.isDescending = true
+          return builder
+        },
+        lt(column: string, bound: number) {
+          request.below[column] = bound
+          return builder
+        },
+        or(filters: string) {
+          request.other.push(filters)
+          return builder
+        },
+        not(column: string, operator: string, value: unknown) {
+          request.other.push(`${column} not ${operator} ${String(value)}`)
+          return builder
+        },
+        limit(count: number) {
+          request.limit = count
+          return builder
+        },
+        overrideTypes() {
           return builder
         },
         range(from: number, to: number) {

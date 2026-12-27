@@ -3,12 +3,14 @@
 // switches, so "Move to…" and the unsaved-changes question never stack a second dialog.
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import BottomSheet from '@/components/BottomSheet.vue'
+import CardDiscussion from '@/components/CardDiscussion.vue'
 import CardAddForm from '@/components/CardAddForm.vue'
 import CardFields from '@/components/CardFields.vue'
 import CardMoveList from '@/components/CardMoveList.vue'
 import CardProblem from '@/components/CardProblem.vue'
 import DiscardQuestion from '@/components/DiscardQuestion.vue'
 import TodayPinButton from '@/components/TodayPinButton.vue'
+import { useCardThread } from '@/composables/useCardThread'
 import { useDiscardQuestion } from '@/composables/useDiscardQuestion'
 import type { CardDraft } from '@/lib/cardForm'
 import { canMoveCard, roleAllows } from '@/lib/permissions'
@@ -49,7 +51,12 @@ const id = useId()
 const view = ref<'card' | 'move'>('card')
 const moveButton = useTemplateRef<HTMLButtonElement>('moveButton')
 const moveList = useTemplateRef<InstanceType<typeof CardMoveList>>('moveList')
-const { isAsking: isAskingDiscard, mayClose } = useDiscardQuestion(() => props.isDirty)
+const thread = useCardThread(() =>
+  isOpen.value && !props.addingTo && props.detail.status === 'ready' ? props.detail.card.id : null,
+)
+const { isAsking: isAskingDiscard, mayClose } = useDiscardQuestion(
+  () => props.isDirty || thread.isDirty.value,
+)
 
 watch(isOpen, () => {
   view.value = 'card'
@@ -112,6 +119,7 @@ function requestClose(): boolean {
 
 function discard(): void {
   isAskingDiscard.value = false
+  thread.discard()
   emit('discard')
   isOpen.value = false
 }
@@ -236,6 +244,11 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
           @update:model-value="emit('update:draft', $event)"
         />
       </form>
+      <CardDiscussion
+        :key="detail.card.id"
+        :card="detail.card"
+        :read-only-reason="isAccessLost || paused ? cannotEdit : null"
+      />
     </div>
 
     <template
@@ -250,6 +263,14 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
         :has-typed-text="isDirty"
         :can-save="cannotEdit === null"
       />
+      <!-- As above: a comment that was not posted is part of what would be discarded. -->
+      <p
+        v-if="isAskingDiscard && thread.problem.value"
+        role="alert"
+        class="mb-2 text-sm text-danger-text dark:text-danger-text-dark"
+      >
+        {{ thread.problem.value }}
+      </p>
       <DiscardQuestion v-if="isAskingDiscard" @keep="isAskingDiscard = false" @discard="discard" />
       <div v-else class="flex flex-col gap-2">
         <p role="status" class="text-sm empty:hidden">{{ notice }}</p>

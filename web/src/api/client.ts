@@ -13,6 +13,9 @@ import type {
   Column,
   ColumnCreate,
   ColumnUpdate,
+  Comment,
+  CommentCreate,
+  CommentUpdate,
   Me,
   Project,
   ProjectCreate,
@@ -376,6 +379,39 @@ export function createColumn(projectId: string, body: ColumnCreate): Promise<Col
 export function updateColumn(columnId: string, body: ColumnUpdate): Promise<Column> {
   const path = `/api/columns/${encodeURIComponent(columnId)}`
   return apiFetch(path, { method: 'PATCH', body: JSON.stringify(body) }, parseColumn)
+}
+
+const COMMENT_FIELD_CHECKS = {
+  id: isString,
+  project_id: isString,
+  card_id: isString,
+  author_type: isString,
+  author_id: isNullableString,
+  kind: isString,
+  body: isString,
+  created_at: isString,
+  updated_at: isString,
+} satisfies Record<keyof Comment, (value: unknown) => boolean>
+
+function isComment(value: unknown): value is Comment {
+  return passes(value, COMMENT_FIELD_CHECKS)
+}
+
+function parseComment(value: unknown): Comment {
+  if (!isComment(value)) throw new ApiError(200, 'Unexpected response')
+  return value
+}
+
+/** Sending the same `body.id` again returns the note the first call made. */
+export function createComment(cardId: string, body: CommentCreate): Promise<Comment> {
+  const path = `/api/cards/${encodeURIComponent(cardId)}/comments`
+  return apiFetch(path, { method: 'POST', body: JSON.stringify(body) }, parseComment)
+}
+
+/** Changes the text of one's own note. */
+export function updateComment(commentId: string, body: CommentUpdate): Promise<Comment> {
+  const path = `/api/comments/${encodeURIComponent(commentId)}`
+  return apiFetch(path, { method: 'PATCH', body: JSON.stringify(body) }, parseComment)
 }
 
 const TODAY_ITEM_FIELD_CHECKS = {

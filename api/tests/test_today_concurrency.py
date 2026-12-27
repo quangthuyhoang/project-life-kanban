@@ -34,6 +34,8 @@ pytestmark = pytest.mark.db
 
 DAY = date(2027, 1, 10)
 
+NOT_BLOCKED_WITHIN_SECONDS = 15
+
 
 @pytest.fixture
 def sessions(db_engine: AsyncEngine) -> Sessions:
@@ -92,7 +94,8 @@ def today_write(name: str, user_id: uuid.UUID, card: Card, day: date) -> Write:
 
 
 async def assert_not_blocked(sessions: Sessions, write: Write) -> None:
-    async with asyncio.timeout(BLOCKED_AFTER_SECONDS):
+    # Generous: a blocked write would wait for ever, and a busy machine must not look like one.
+    async with asyncio.timeout(NOT_BLOCKED_WITHIN_SECONDS):
         async with sessions.begin() as session:
             await write(session)
 

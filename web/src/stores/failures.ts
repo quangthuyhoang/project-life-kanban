@@ -5,6 +5,7 @@ import { defineStore } from 'pinia'
 import { mergeDraft, toDraft, type CardDraft } from '@/lib/cardForm'
 import { newUuid } from '@/lib/uuid'
 import { useBoardStore } from '@/stores/board'
+import { useCommentsStore } from '@/stores/comments'
 import { useProjectAdminStore } from '@/stores/projectAdmin'
 import { useTodayStore } from '@/stores/today'
 import type { Card, ColumnCreate, ProjectCreate } from '@/api/types'
@@ -39,7 +40,22 @@ interface Pin {
   readonly isPinned: boolean
 }
 
+/** A comment or an edit of one, with its text. */
+export interface CommentFailure {
+  readonly kind: 'comment'
+  readonly projectId: string
+  readonly cardId: string
+  /** The card's title. */
+  readonly title: string
+  /** The id to post it under again, or the comment that was edited. */
+  readonly commentId: string
+  readonly body: string
+  /** The text the edit was made from; null for a new comment. */
+  readonly base: string | null
+}
+
 export type FailedWrite =
+  | CommentFailure
   | UnsavedText
   | Add
   | Pin
@@ -67,6 +83,8 @@ function identity(failure: NewFailure | FailedWrite): string {
       return JSON.stringify([failure.kind, failure.card.id])
     case 'add':
       return JSON.stringify([failure.kind, failure.cardId])
+    case 'comment':
+      return JSON.stringify([failure.kind, failure.commentId])
     case 'pin':
       return JSON.stringify([failure.kind, failure.cardId])
     case 'order':
@@ -137,6 +155,17 @@ export const useFailuresStore = defineStore('failures', () => {
     return null
   }
 
+  /** The failed comments of this card, which the caller now shows and so takes over. */
+  function takeComments(cardId: string): readonly (CommentFailure & { message: string })[] {
+    const taken: (CommentFailure & { key: number; message: string })[] = []
+    for (const failure of list.value) {
+      if (failure.kind !== 'comment' || failure.cardId !== cardId) continue
+      if (!retrying.value.has(failure.key)) taken.push(failure)
+    }
+    for (const { key } of taken) dismiss(key)
+    return taken
+  }
+
   /** The id of a failed add of this title, which the caller is about to try again itself. */
   function takeAdd(columnId: string, title: string): string | null {
     for (const failure of list.value) {
@@ -159,6 +188,10 @@ export const useFailuresStore = defineStore('failures', () => {
         cardId: result.code === 'id_unavailable' ? newUuid() : cardId,
         message: addFailedMessage(title, result.message),
       }
+    }
+    if (failure.kind === 'comment') {
+      const left = await useCommentsStore().resend(failure)
+      return left ? { ...failure, ...left } : null
     }
     if (failure.kind === 'pin') {
       const { cardId, projectId, title, isPinned } = failure
@@ -193,5 +226,15 @@ export const useFailuresStore = defineStore('failures', () => {
     return left === null
   }
 
-  return { list, retrying, report, dismiss, resolve, takeUnsaved, takeAdd, retry }
+  return {
+    list,
+    retrying,
+    report,
+    dismiss,
+    resolve,
+    takeUnsaved,
+    takeComments,
+    takeAdd,
+    retry,
+  }
 })

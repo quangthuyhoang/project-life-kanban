@@ -7,6 +7,7 @@ import { storeToRefs } from 'pinia'
 import CardSheet from '@/components/CardSheet.vue'
 import KanbanColumn from '@/components/KanbanColumn.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
+import ProjectActivity from '@/components/ProjectActivity.vue'
 import { useCardRoute } from '@/composables/useCardRoute'
 import { useCardSheet } from '@/composables/useCardSheet'
 import { useCurrentColumn } from '@/composables/useCurrentColumn'
@@ -110,12 +111,19 @@ onMounted(() => {
 </script>
 
 <template>
-  <RouterLink
-    to="/projects"
-    class="-mt-2 inline-flex min-h-11 shrink-0 self-start items-center gap-1 text-accent underline dark:text-accent-dark"
-  >
-    <span aria-hidden="true">←</span> Projects
-  </RouterLink>
+  <div class="-mt-2 flex shrink-0 items-center justify-between gap-2">
+    <RouterLink
+      to="/projects"
+      class="inline-flex min-h-11 items-center gap-1 text-accent underline dark:text-accent-dark"
+    >
+      <span aria-hidden="true">←</span> Projects
+    </RouterLink>
+    <ProjectActivity
+      v-if="state.status === 'ready' && project"
+      :key="project.id"
+      :project-id="project.id"
+    />
+  </div>
 
   <h1
     v-if="state.status === 'ready' && project"

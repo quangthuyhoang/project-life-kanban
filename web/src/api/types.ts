@@ -19,6 +19,10 @@ export type Column = components['schemas']['ColumnOut']
 export type ColumnCreate = components['schemas']['ColumnCreate']
 export type ColumnUpdate = components['schemas']['ColumnUpdate']
 
+export type Comment = components['schemas']['CommentOut']
+export type CommentCreate = components['schemas']['CommentCreate']
+export type CommentUpdate = components['schemas']['CommentUpdate']
+
 export type TodayItem = components['schemas']['TodayItemOut']
 export type TodayPin = components['schemas']['TodayPin']
 export type TodayCard = components['schemas']['TodayCardOut']

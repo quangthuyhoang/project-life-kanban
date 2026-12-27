@@ -16,6 +16,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { VueDraggable } from 'vue-draggable-plus'
 import PausedNotice from '@/components/PausedNotice.vue'
+import TodayActivity from '@/components/TodayActivity.vue'
 import TodayCardSheet from '@/components/TodayCardSheet.vue'
 import TodayItem from '@/components/TodayItem.vue'
 import TodayProgress from '@/components/TodayProgress.vue'
@@ -181,6 +182,7 @@ function isMouseOffHandle(event: Event): boolean {
       :total="items.length"
       :projects="progress"
     />
+    <TodayActivity />
     <UndoToast
       ref="toast"
       :notice="notice"

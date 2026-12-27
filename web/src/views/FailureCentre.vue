@@ -6,6 +6,7 @@ import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { usePausedReason } from '@/composables/usePausedReason'
 import { useBoardStore } from '@/stores/board'
+import { useCommentsStore } from '@/stores/comments'
 import { useFailuresStore, type Failure } from '@/stores/failures'
 import { useProjectAdminStore } from '@/stores/projectAdmin'
 import { useTodayStore } from '@/stores/today'
@@ -13,6 +14,7 @@ import { useTodayStore } from '@/stores/today'
 const router = useRouter()
 const board = useBoardStore()
 const admin = useProjectAdminStore()
+const comments = useCommentsStore()
 const failures = useFailuresStore()
 const today = useTodayStore()
 const { list, retrying } = storeToRefs(failures)
@@ -27,7 +29,12 @@ watch(list, (next, previous) => {
 })
 
 const isAtRisk = computed(
-  () => list.value.length > 0 || board.isWriting || admin.isWriting || today.isWriting,
+  () =>
+    list.value.length > 0 ||
+    board.isWriting ||
+    admin.isWriting ||
+    today.isWriting ||
+    comments.isWriting,
 )
 function askFirst(event: BeforeUnloadEvent): void {
   event.preventDefault()
@@ -42,14 +49,23 @@ watch(
 )
 onScopeDispose(() => window.removeEventListener('beforeunload', askFirst))
 
+const RETRYABLE: ReadonlySet<Failure['kind']> = new Set([
+  'add',
+  'comment',
+  'pin',
+  'new-project',
+  'new-column',
+])
+
 function canRetry({ kind }: Failure): boolean {
-  return kind === 'add' || kind === 'pin' || kind === 'new-project' || kind === 'new-column'
+  return RETRYABLE.has(kind)
 }
 
 /** The card to offer opening, for a failure that is about one that exists. */
 function cardOf(failure: Failure): { projectId: string; cardId: string } | null {
   if (failure.kind === 'save') return { projectId: failure.projectId, cardId: failure.card.id }
-  if (failure.kind === 'card' || failure.kind === 'pin') return failure
+  if (failure.kind === 'card' || failure.kind === 'comment' || failure.kind === 'pin')
+    return failure
   return null
 }
 
@@ -93,6 +109,10 @@ const BUTTON = 'min-h-11 min-w-11 px-2 underline disabled:opacity-50'
     <ul role="list" class="divide-y divide-current/30">
       <li v-for="{ failure, card, boardId } in rows" :key="failure.key" class="py-1">
         <p class="wrap-anywhere">{{ failure.message }}</p>
+        <details v-if="failure.kind === 'comment'">
+          <summary class="min-h-11 content-center underline">What you typed</summary>
+          <p class="whitespace-pre-wrap wrap-anywhere">{{ failure.body }}</p>
+        </details>
         <details v-if="failure.kind === 'save'">
           <summary class="min-h-11 content-center underline">What you typed</summary>
           <p class="font-semibold wrap-anywhere">{{ failure.draft.title }}</p>

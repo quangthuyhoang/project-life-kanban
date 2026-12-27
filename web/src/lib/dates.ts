@@ -215,3 +215,37 @@ export function fromDueInput({ date, time }: DueInput, timeZone: string): string
   const sign = offset < 0 ? '-' : '+'
   return `${local}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`
 }
+
+/**
+ * When something happened, for a list: `Just now`, `5 min ago`, `3:30 PM` today, otherwise with its
+ * date. Null if it is not a date.
+ */
+export function formatMoment(
+  instant: string,
+  timeZone: string,
+  now: Date = new Date(),
+): string | null {
+  const date = toDate(instant)
+  if (!date) return null
+  // A device clock a little behind the server's must not put a new comment in the future.
+  const minutes = Math.floor((now.getTime() - date.getTime()) / 60_000)
+  if (minutes < 1 && minutes > -5) return 'Just now'
+  if (minutes >= 1 && minutes < 60) return `${minutes} min ago`
+  if (dayKey(date, timeZone) === dayKey(now, timeZone)) return formatWithTime(date, timeZone)
+  const isThisYear = wallTime(date, timeZone).year === wallTime(now, timeZone).year
+  return formatWithTime(date, timeZone, {
+    month: 'short',
+    day: 'numeric',
+    year: isThisYear ? undefined : 'numeric',
+  })
+}
+
+/** A due date as a fixed point in history, e.g. `Tue, Dec 29`, with the time if it has one. */
+export function formatDueDate(instant: string, timeZone: string): string | null {
+  const date = toDate(instant)
+  if (!date) return null
+  const day = format(date, timeZone, { weekday: 'short', month: 'short', day: 'numeric' })
+  const { hour, minute } = wallTime(date, timeZone)
+  if (hour === DATE_ONLY_HOUR && minute === DATE_ONLY_MINUTE) return day
+  return `${day} at ${formatWithTime(date, timeZone)}`
+}

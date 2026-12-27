@@ -9,6 +9,7 @@ import {
   isValidTimeZone,
   fromDueInput,
   toDueInput,
+  formatMoment,
 } from '@/lib/dates'
 
 const CHICAGO = 'America/Chicago'
@@ -194,5 +195,21 @@ describe('due date inputs', () => {
     expect(toDueInput('2026-12-27T05:59:00Z', zone)).toEqual({ date: '2026-12-26', time: '' })
     expect(toDueInput('2026-12-26T15:05:00Z', zone)).toEqual({ date: '2026-12-26', time: '09:05' })
     expect(toDueInput(null, zone)).toEqual({ date: '', time: '' })
+  })
+})
+
+describe('formatMoment', () => {
+  const now = new Date('2026-12-27T18:00:00Z')
+  const moment = (instant: string) => formatMoment(instant, 'America/Chicago', now)
+
+  it('is relative for the last hour, then a time, then a date', () => {
+    expect(moment('2026-12-27T17:59:30Z')).toBe('Just now')
+    expect(moment('2026-12-27T18:02:00Z')).toBe('Just now')
+    expect(moment('2026-12-27T17:55:00Z')).toBe('5 min ago')
+    expect(moment('2026-12-27T15:00:00Z')).toBe('9:00 AM')
+    // The evening before in Chicago, although the same day in UTC.
+    expect(moment('2026-12-27T04:00:00Z')).toBe('Dec 26, 10:00 PM')
+    expect(moment('2025-12-27T18:00:00Z')).toBe('Dec 27, 2025, 12:00 PM')
+    expect(moment('nonsense')).toBeNull()
   })
 })

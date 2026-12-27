@@ -5,9 +5,10 @@ Every function flushes but never commits: the caller owns the transaction.
 
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.errors import ForbiddenError, NotFoundError
+from app.errors import ConflictError, ForbiddenError, NotFoundError
 from app.models.comment import Comment
 from app.models.enums import CommentAuthor, CommentKind, EventKind, EventOrigin
 from app.permissions import Action, require
@@ -25,9 +26,19 @@ async def create_comment(
     card_id: UUID,
     data: CommentCreate,
 ) -> Comment:
-    """Add a note to a card."""
+    """Add a note to a card.
+
+    With `data.id`, repeating a create returns the note the first one made, unchanged.
+    """
     card, role = await lock_card(session, card_id, user_id)
     require(role, Action.COMMENT, resource="card")
+
+    if data.id is not None:
+        existing = await session.get(Comment, data.id, populate_existing=True)
+        if existing is not None:
+            if (existing.card_id, existing.author_id) != (card.id, user_id):
+                raise _id_unavailable()
+            return existing
 
     author_type = CommentAuthor.CLAUDE if origin == EventOrigin.CLAUDE else CommentAuthor.USER
     comment = Comment(
@@ -38,8 +49,18 @@ async def create_comment(
         kind=CommentKind.NOTE,
         body=data.body,
     )
+    if data.id is not None:
+        comment.id = data.id
     session.add(comment)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError as error:
+        # The same id went into another project meanwhile: its lock is not ours, so only the
+        # primary key sees it.
+        cause = error.orig.__cause__ if error.orig is not None else None
+        if getattr(cause, "constraint_name", None) != "comments_pkey":
+            raise
+        raise _id_unavailable() from error
     record_card_event(
         session,
         card_id=card.id,
@@ -78,3 +99,8 @@ async def update_comment(
     # The database trigger sets updated_at.
     await session.refresh(comment)
     return comment
+
+
+def _id_unavailable() -> ConflictError:
+    """Says nothing about what has the id: it may be on a card the caller cannot see."""
+    return ConflictError("this comment id cannot be used", code="id_unavailable")

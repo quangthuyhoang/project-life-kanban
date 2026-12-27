@@ -527,6 +527,8 @@ export interface components {
     CommentCreate: {
       /** Body */
       body: string
+      /** Id */
+      id?: string | null
     }
     /**
      * CommentKind
