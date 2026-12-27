@@ -6,6 +6,10 @@ import { useAuthStore } from '@/stores/auth'
 declare module 'vue-router' {
   interface RouteMeta {
     requiresAuth?: boolean
+    /** The screen fills the viewport and scrolls its own areas (on tall enough viewports). */
+    isFullHeight?: boolean
+    /** The tab to mark for a screen that sits below it. */
+    parentTab?: '/projects'
   }
 }
 
@@ -32,6 +36,13 @@ export function createAppRouter(history: RouterHistory): Router {
         name: 'projects',
         component: () => import('@/views/ProjectsView.vue'),
         meta: { requiresAuth: true },
+      },
+      {
+        path: '/projects/:projectId',
+        name: 'board',
+        component: () => import('@/views/BoardView.vue'),
+        props: true,
+        meta: { requiresAuth: true, isFullHeight: true, parentTab: '/projects' },
       },
       {
         path: '/settings',

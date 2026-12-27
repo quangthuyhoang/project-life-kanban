@@ -4,11 +4,15 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AppShell from '@/components/AppShell.vue'
 
-async function mountShell(path: string, status: 'online' | 'offline' | 'degraded' = 'online') {
+async function mountShell(
+  path: string,
+  status: 'online' | 'offline' | 'degraded' = 'online',
+  extra: { isFullHeight?: boolean; parentTab?: string } = {},
+) {
   const stub = { template: '<div />' }
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: ['today', 'projects', 'settings'].map((name) => ({
+    routes: ['today', 'projects', 'projects/p1', 'settings'].map((name) => ({
       path: `/${name}`,
       component: stub,
     })),
@@ -16,7 +20,13 @@ async function mountShell(path: string, status: 'online' | 'offline' | 'degraded
   await router.push(path)
   return mount(AppShell, {
     attachTo: document.body,
-    props: { userLabel: 'Ann', avatarUrl: null, serverStatus: status, isSessionRejected: false },
+    props: {
+      userLabel: 'Ann',
+      avatarUrl: null,
+      serverStatus: status,
+      isSessionRejected: false,
+      ...extra,
+    },
     slots: { default: '<p>content</p>' },
     global: { plugins: [router] },
   })
@@ -32,6 +42,18 @@ describe('AppShell', () => {
       'page',
       undefined,
     ])
+    wrapper.unmount()
+  })
+
+  it('marks the parent tab as current, but not as the current page', async () => {
+    const wrapper = await mountShell('/projects/p1', 'online', { parentTab: '/projects' })
+    const tabs = wrapper.get('nav[aria-label="Main"]').findAll('a')
+    expect(tabs.map((tab) => tab.attributes('aria-current'))).toEqual([
+      undefined,
+      'true',
+      undefined,
+    ])
+    expect(tabs[1]?.classes()).toContain('font-semibold')
     wrapper.unmount()
   })
 

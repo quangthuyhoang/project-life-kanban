@@ -270,10 +270,11 @@ Claude adds the custom connector → discovers `/.well-known/oauth-protected-res
 web/src/
   main.ts · router.ts
   api/          client.ts (writes → FastAPI) + generated API and DB types
-  stores/       auth · me · projects · serverStatus · today (board · realtime planned)
-  composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow,
-                usePausedReason, useRefreshOnResume, Realtime subscriptions
-  lib/          pure helpers: dates (dates/timezones), priority, position midpoints
+  stores/       auth · me · projects · board · today · serverStatus (realtime planned)
+  composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
+                useRefreshOnResume, useCurrentColumn, useIsOverflowing, Realtime subscriptions
+  lib/          pure helpers: dates (dates/timezones), priority, position midpoints,
+                uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView · SettingsView
                 InviteAcceptView · ShareView · OAuthConsentView
@@ -284,7 +285,7 @@ web/src/
 ```
 
 **Mobile UX**
-- Board = horizontal snap-scroll, one column per screen width. Columns are tabs on top.
+- Board (`/projects/:projectId`) = horizontal snap-scroll, one column per screen width, with a row of column buttons on top. From `md` up the columns sit side by side. On viewports at least 32rem tall the board fills the screen and each column scrolls on its own; on shorter ones (landscape phones) the page scrolls.
 - Drag within a column (`vue-draggable-plus` / SortableJS, touch-friendly, long-press to start).
 - Moving across columns uses a **"Move to…" bottom sheet**, which is more reliable than dragging across columns on a phone. Desktop gets full drag-and-drop.
 

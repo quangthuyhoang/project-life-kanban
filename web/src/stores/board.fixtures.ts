@@ -1,0 +1,122 @@
+// Test fixtures for the board: row factories and a fake of the Supabase query builder.
+import type { BoardCard, BoardColumn, BoardProject } from '@/stores/board'
+
+export const PROJECT_ID = '11111111-1111-4111-8111-111111111111'
+export const OTHER_PROJECT_ID = '22222222-2222-4222-8222-222222222222'
+
+export function makeProject(overrides: Partial<BoardProject> = {}): BoardProject {
+  return { id: PROJECT_ID, name: 'House', color: '#6366f1', ...overrides }
+}
+
+export function makeColumn(
+  overrides: Partial<BoardColumn & { project_id: string }> = {},
+): BoardColumn & { project_id: string } {
+  return {
+    id: 'todo',
+    project_id: PROJECT_ID,
+    name: 'To do',
+    category: 'todo',
+    position: 1,
+    ...overrides,
+  }
+}
+
+export function makeCard(
+  overrides: Partial<BoardCard & { project_id: string }> = {},
+): BoardCard & { project_id: string } {
+  return {
+    id: 'c1',
+    project_id: PROJECT_ID,
+    column_id: 'todo',
+    title: 'Fix the gate',
+    position: 1,
+    priority: 0,
+    due_at: null,
+    critical: false,
+    critical_reason: null,
+    completed_at: null,
+    version: 1,
+    ...overrides,
+  }
+}
+
+export interface FakeRequest {
+  readonly table: string
+  columns: string
+  readonly filters: Record<string, unknown>
+  readonly order: string[]
+  range: readonly [number, number] | null
+  isSingle: boolean
+}
+
+export interface FakeResponse {
+  data: unknown
+  error: Error | null
+  count: number | null
+}
+
+/** An in-memory `supabase.from`. Set `intercept` to delay or fail particular requests. */
+export function createFakeDb() {
+  const tables: Record<string, Record<string, unknown>[]> = {}
+  const requests: FakeRequest[] = []
+  const db = {
+    tables,
+    requests,
+    maxRows: 1000,
+    intercept: null as ((request: FakeRequest) => Promise<FakeResponse> | null) | null,
+    reset(): void {
+      for (const name of Object.keys(tables)) delete tables[name]
+      requests.length = 0
+      db.maxRows = 1000
+      db.intercept = null
+    },
+    answer(request: FakeRequest): FakeResponse {
+      const rows = (tables[request.table] ?? []).filter((row) =>
+        Object.entries(request.filters).every(([column, value]) => row[column] === value),
+      )
+      if (request.isSingle) return { data: rows[0] ?? null, error: null, count: null }
+      const [from, to] = request.range ?? [0, rows.length]
+      const page = rows.slice(from, Math.min(to + 1, from + db.maxRows))
+      return { data: page, error: null, count: rows.length }
+    },
+    from(table: string) {
+      const request: FakeRequest = {
+        table,
+        columns: '',
+        filters: {},
+        order: [],
+        range: null,
+        isSingle: false,
+      }
+      const builder = {
+        select(columns: string) {
+          request.columns = columns
+          return builder
+        },
+        eq(column: string, value: unknown) {
+          request.filters[column] = value
+          return builder
+        },
+        order(column: string) {
+          request.order.push(column)
+          return builder
+        },
+        range(from: number, to: number) {
+          request.range = [from, to]
+          return builder
+        },
+        maybeSingle() {
+          request.isSingle = true
+          return builder
+        },
+        then(resolve: (value: FakeResponse) => unknown, reject: (reason: unknown) => unknown) {
+          requests.push(request)
+          const response = db.intercept?.(request) ?? Promise.resolve(db.answer(request))
+          return response.then(resolve, reject)
+        },
+      }
+      return builder
+    },
+  }
+  return db
+}

@@ -1,6 +1,6 @@
 // Tests for ProjectsView: Supabase list under all four states, independent of /api/me.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount as mountComponent, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 const auth = vi.hoisted(() => ({
@@ -42,6 +42,10 @@ const INBOX = {
   is_private_inbox: true,
 }
 
+function mount(component: typeof ProjectsView): ReturnType<typeof mountComponent> {
+  return mountComponent(component, { global: { stubs: { RouterLink: RouterLinkStub } } })
+}
+
 async function mountView(): Promise<ReturnType<typeof mount>> {
   const wrapper = mount(ProjectsView)
   await flushPromises()
@@ -68,6 +72,13 @@ describe('ProjectsView', () => {
     const wrapper = await mountView()
     expect(wrapper.text()).toContain('Life Inbox')
     expect(wrapper.text()).toContain('Hi, Ann')
+  })
+
+  it('links each project row to its board', async () => {
+    const wrapper = await mountView()
+    const link = wrapper.getComponent(RouterLinkStub)
+    expect(link.props('to')).toEqual({ name: 'board', params: { projectId: 'p1' } })
+    expect(link.text()).toContain('Life Inbox')
   })
 
   it('still lists projects when /api/me fails', async () => {

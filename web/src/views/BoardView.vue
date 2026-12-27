@@ -1,0 +1,131 @@
+<script setup lang="ts">
+// Read-only project board: snap-scrolled columns on phones, side by side from md up.
+import { onMounted, useTemplateRef, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import { storeToRefs } from 'pinia'
+import KanbanColumn from '@/components/KanbanColumn.vue'
+import PausedNotice from '@/components/PausedNotice.vue'
+import { useCurrentColumn } from '@/composables/useCurrentColumn'
+import { useNow } from '@/composables/useNow'
+import { usePausedReason } from '@/composables/usePausedReason'
+import { useTimezone } from '@/composables/useTimezone'
+import { useBoardStore } from '@/stores/board'
+import { useMeStore } from '@/stores/me'
+
+const props = defineProps<{ projectId: string }>()
+
+const me = useMeStore()
+const board = useBoardStore()
+const { state, cardsByColumn } = storeToRefs(board)
+const pausedReason = usePausedReason()
+const timezone = useTimezone()
+const now = useNow()
+
+const scroller = useTemplateRef<HTMLElement>('scroller')
+const tabs = useTemplateRef<HTMLElement>('tabs')
+const { currentIndex, scrollToColumn, onScroll, onUserScroll } = useCurrentColumn(scroller)
+
+// Immediate, so the store drops another board's data before the first render.
+watch(
+  () => props.projectId,
+  (projectId) => {
+    board.load(projectId).catch(() => undefined)
+  },
+  { immediate: true },
+)
+
+// Keep the current button visible when the row of buttons is wider than the screen.
+watch(currentIndex, (index) => {
+  const row = tabs.value
+  const button = row?.children[index]
+  if (!row || !(button instanceof HTMLElement)) return
+  row.scrollLeft = button.offsetLeft - (row.clientWidth - button.offsetWidth) / 2
+})
+
+onMounted(() => {
+  me.load().catch(() => undefined)
+})
+</script>
+
+<template>
+  <RouterLink
+    to="/projects"
+    class="-mt-2 inline-flex min-h-11 shrink-0 self-start items-center gap-1 text-accent underline dark:text-accent-dark"
+  >
+    <span aria-hidden="true">←</span> Projects
+  </RouterLink>
+
+  <h1 v-if="state.status === 'ready'" class="flex items-center gap-2 text-2xl font-semibold">
+    <span
+      aria-hidden="true"
+      class="size-3 shrink-0 rounded-full"
+      :style="{ backgroundColor: state.project.color }"
+    ></span>
+    <span class="min-w-0 wrap-anywhere">{{ state.project.name }}</span>
+  </h1>
+  <h1 v-else-if="state.status === 'not-found'" class="text-2xl font-semibold">Board not found</h1>
+  <h1 v-else class="text-2xl font-semibold">Board</h1>
+  <PausedNotice :reason="pausedReason" />
+
+  <!--
+    The minimum keeps the card lists usable when the heading and banner leave little room: `main`
+    then scrolls to make up the difference. 18rem is the column buttons, a two-line column heading
+    and about two cards.
+  -->
+  <div class="mt-4 tall:flex tall:min-h-72 tall:flex-1 tall:flex-col">
+    <p v-if="state.status === 'loading'" role="status">Loading board…</p>
+    <div v-else-if="state.status === 'error'" role="alert" class="flex flex-col items-start gap-3">
+      <p>Error: {{ state.error }}</p>
+      <button
+        type="button"
+        class="min-h-11 rounded-lg border border-current px-4"
+        @click="board.load(projectId)"
+      >
+        Retry
+      </button>
+    </div>
+    <p v-else-if="state.status === 'not-found'">
+      It may have been removed, or you may not have access to it.
+    </p>
+    <p v-else-if="state.columns.length === 0">No columns yet.</p>
+    <template v-else>
+      <nav aria-label="Columns" class="shrink-0 md:hidden">
+        <div ref="tabs" class="relative flex gap-1 overflow-x-auto">
+          <button
+            v-for="(column, index) in state.columns"
+            :key="column.id"
+            type="button"
+            class="min-h-11 min-w-11 shrink-0 border-b-2 px-3 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2"
+            :class="
+              index === currentIndex
+                ? 'border-current font-semibold text-accent dark:text-accent-dark'
+                : 'border-transparent text-neutral-700 dark:text-neutral-300'
+            "
+            :aria-current="index === currentIndex ? 'true' : undefined"
+            @click="scrollToColumn(index)"
+          >
+            {{ column.name }}
+          </button>
+        </div>
+      </nav>
+      <!-- Columns are the only children: useCurrentColumn measures them. -->
+      <div
+        ref="scroller"
+        class="relative mt-2 flex snap-x snap-mandatory items-start gap-3 overflow-x-auto pb-2 md:mt-0 md:snap-none tall:min-h-0 tall:flex-1 tall:items-stretch"
+        @scroll.passive="onScroll"
+        @pointerdown.passive="onUserScroll"
+        @wheel.passive="onUserScroll"
+        @keydown="onUserScroll"
+      >
+        <KanbanColumn
+          v-for="column in state.columns"
+          :key="column.id"
+          :column="column"
+          :cards="cardsByColumn.get(column.id) ?? []"
+          :timezone="timezone"
+          :now="now"
+        />
+      </div>
+    </template>
+  </div>
+</template>
