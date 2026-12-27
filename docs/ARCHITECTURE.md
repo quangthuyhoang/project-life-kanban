@@ -151,22 +151,29 @@ All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UT
 
 **Candidates** for user U on day D (U's timezone), from projects U belongs to:
 1. Cards U pinned to D (`today_items`)
-2. Cards **assigned to U** that are due on or before D and not done
+2. **U's cards** that are due on or before D and not done
 3. `gcal` cards starting on D (U's private inbox)
 4. `critical` cards in U's inbox column
-5. `in_progress` cards assigned to U
+5. U's `in_progress` cards
+6. Cards U pinned to an earlier day and didn't finish (the pin has no `done_at`, the card is open, and there is no pin for D or later): they **carry over**, unranked, until done, unpinned or moved to a later day
+
+**U's cards** are those assigned to U, plus unassigned cards in a project where U is the only member. In a shared project an unassigned card is in nobody's Today.
 
 Left out: cards of archived projects, and cards U pinned to a later day than D (unless U also pinned them to D). That is how "move to tomorrow" works for cards the other rules would bring back.
 
 **Order:** U's manual `rank` for D first. Unranked cards follow, sorted by critical → due time → priority.
 
-**Implementation:** a Postgres function `today_candidates(day)` (security invoker, so RLS applies). The PWA calls it directly through Supabase; the MCP `get_today` tool calls the same function.
+**Implementation:** a Postgres function `today_candidates(day)` (security invoker, so RLS applies), which also returns each card's `version`. The PWA calls it directly through Supabase; the MCP `get_today` tool calls the same function.
 
-**Writes** (`/api/today/items`) only ever touch the caller's own list. Pinning, ranking and unpinning need only project membership and write no `card_events`. *Done* completes the card with the usual role rules and sets the pin's `done_at` in one transaction; reopening a card clears `done_at` on everyone's pins. *Tomorrow* moves the pin to the next day and, if the card is due on or before D and the caller may edit it, moves the due date to that day at the same local time (a time the clocks skip is shifted by an hour, staying on that day).
+**Writes** (`/api/today/items`) only ever touch the caller's own list. Pinning, ranking and unpinning need only project membership and write no `card_events`. *Done* completes the card with the usual role rules and sets the pin's `done_at` in one transaction; reopening a card clears `done_at` on everyone's pins. *Tomorrow* moves the pin to the next day and, if the card is due on or before D and the caller may edit it, moves the due date to that day at the same local time (a time the clocks skip is shifted by an hour, staying on that day). *Unpin* and *tomorrow* also delete the caller's earlier unfinished pins of the card, or it would carry over again.
 
-**Phone gestures:** drag to reorder · swipe right = done · swipe left = move to tomorrow · tap = card sheet.
+**Phone gestures:** long-press and drag to reorder (a handle with a mouse) · swipe right = done · swipe left = move to tomorrow · tap = card sheet. Each has a button, and reordering has "Move up" / "Move down" in the row's menu. A swipe starts only on a clearly sideways movement away from the screen edges; anything like scrolling wins.
 
-**Progress:** "done today" counter, per-project progress ring (done vs. open this week), and a recent-activity strip from `card_events`.
+**Order that survives a reload:** only pins have ranks, so a reorder pins the cards down to the last one that is out of the database's own order, rewriting as few ranks as it can (`lib/todayOrder.ts`). A pinned card carries over if left unfinished. *Done* on an unpinned card pins it at the end of the ranked cards; the app keeps the row where it was until it is restarted.
+
+**Undo** (after done or tomorrow; the newest action only) restores column, position, due date and pins through the ordinary endpoints: the card on the version the action returned, so anybody else's change answers `409` and nothing is overwritten. The web app reads the card and pins just before each action to know what to put back. It is not offered where the role can't move the card back.
+
+**Progress:** "3 of 8 done" from the list on screen, and a ring per project from `week_progress()` (security invoker): cards completed since Monday in U's timezone against open cards due by Sunday or in progress, whoever they are assigned to. A recent-activity strip from `card_events` comes with comments.
 
 Other members' cards show up in your Today view only when assigned to you. Your pins and ranks are never visible to others.
 
@@ -278,25 +285,26 @@ web/src/
                 card writes are called through the board store's actions, not from screens
   stores/       auth · me · projects · board · projectAdmin (project and column writes) · today
                 · serverStatus (realtime planned)
-                cardWrites and writeQueue are helpers for the write stores, not stores themselves
+                cardWrites, todayWrites and writeQueue are helpers for the write stores, not stores
                 appPinia.ts discards every store but auth and serverStatus when the user changes
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
-                useRefreshOnResume, useCurrentColumn, useIsOverflowing, useCardSheet,
+                useRefreshOnResume, useCurrentColumn, useIsOverflowing, useCardSheet, useSwipe,
                 Realtime subscriptions
   lib/          pure helpers: dates (dates/timezones), priority, positions (midpoints),
                 permissions (mirrors §7 to disable controls), cardForm, projectForm, columnForm,
                 palette, projectTemplates, columnCategories, markdown (+ sanitizer),
-                uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
+                todayList, todayOrder, uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView (with BoardSettings) · SettingsView
                 InviteAcceptView · ShareView · OAuthConsentView
-  components/   KanbanColumn · CardItem · CardSheet (bottom sheet) with CardFields, CardAddForm,
+  components/   TodayItem · TodayCardSheet · TodayProgress · TodayPinButton · UndoToast
+                KanbanColumn · CardItem · CardSheet (bottom sheet) with CardFields, CardAddForm,
                 CardMoveList, CardProblem · CardNotes (rendered Markdown, lazy)
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
                 BottomSheet (shared modal sheet) · CardBadges (due, critical, priority)
                 NewProjectSheet, ProjectSettingsSheet (with ProjectFields) · ColumnsSheet
                 UnsavedNotice, AdminProblems (writes that failed out of sight)
-                PausedNotice · TodayItem
+                PausedNotice
 ```
 
 **Mobile UX**
@@ -306,6 +314,8 @@ web/src/
 - A card opens at `/projects/:projectId?card=<id>` (so Back closes it, and other screens can link to it). "Move to…" and the unsaved-changes question replace the sheet's content; there is never a second dialog on top.
 
 **Card writes** are actions on the board store (`createCard`, `updateCard`, `moveCard`, `completeCard`). The change shows at once as a layer over the server's cards, so a failure removes only that write's change and a refresh can't undo it. Writes to one card are sent one at a time, each on the version the previous one returned; anybody else's change still answers `409`, and the sheet then keeps the typed text and says what changed. A write that sends a `position` reloads the board afterwards, because the server may have renumbered the column. A form's save only follows writes made since it last read the card, so it is never applied over content it has not shown. Requests to the API are abandoned after 20 s (a sleeping home computer never answers); the card is then read again, since the write may have landed. A save slower than a second is marked on the board.
+
+**Today writes** are actions on the `today` store, through the same queue (one queue, as the server runs one person's Today writes one at a time). Changes are laid over the loaded list until a load that started after their answer has arrived. Today opens the card sheet itself (`/today?card=<id>`), so Back returns to the list where it was.
 
 **Project and column writes** are actions on the `projectAdmin` store. Renames, colors, icons and column moves show at once and roll back on failure; creating, archiving, restoring and category changes wait for the server. Writes to one project are sent one at a time; card and project writes share that queue (`stores/writeQueue.ts`), which also marks a save slower than a second. A queued column move is worked out from the server's columns when it is sent, so it survives a renumber. A request with no answer may still have landed, so the row is read before anything is said: an update found on the server counts as saved. A create has no client id to look for and is never retried; the list is read again and the user is told to check it. A failure whose sheet or screen has gone stays on the Projects screen and the boards until dismissed. These rows have no `version`, so the server's answer is handed to the board store, which keeps it over any load that started earlier. A change to or from the `done` category asks first and reloads the board.
 
@@ -346,7 +356,7 @@ api/Dockerfile     same image runs at home now, on Fly.io later
 
 **Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
 
-**Locks.** Every card, comment, project and column write locks the project row, then the card, then compares `version`. That serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first. A person's Today writes are serialised too: each first takes an advisory lock on their user id (`pg_advisory_xact_lock`), then a `KEY SHARE` on their profile, and only then (for *done* and a due-date *tomorrow*) the project and card, and finally their pins for the day. Pin, unpin and a pin-only *tomorrow* take no project lock. The rules that keep these from deadlocking:
+**Locks.** Every card, comment, project and column write locks the project row, then the card, then compares `version`. That serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first. A person's Today writes are serialised too: each first takes an advisory lock on their user id (`pg_advisory_xact_lock`), then a `KEY SHARE` on their profile, and only then (for *done* and a due-date *tomorrow*) the project and card, and finally their pins: the unfinished ones of earlier days (*unpin* and *tomorrow* delete them), then the day's. Pin, unpin and a pin-only *tomorrow* take no project lock. The rules that keep these from deadlocking:
 
 - The advisory lock is only ever a transaction's first lock, so nothing can wait for it while holding something else. A caller must not write anything before a Today service call in the same transaction, or call one for two users.
 - Project and card rows are locked `FOR NO KEY UPDATE`. That still excludes other writers but lets the foreign key check of a new pin or event through, so adding a pin never waits for a card write (*done* and a due-date *tomorrow* are card writes themselves, and queue behind the project lock).

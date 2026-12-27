@@ -1,40 +1,171 @@
 <script setup lang="ts">
-// Today screen: today's date and the ordered Today list (read-only) with all data states.
-import { computed, onMounted, watch } from 'vue'
+// Today screen: the ordered list, which is reordered, swiped and opened here, and the week's
+// progress.
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
+import { VueDraggable } from 'vue-draggable-plus'
+import AdminProblems from '@/components/AdminProblems.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
+import TodayCardSheet from '@/components/TodayCardSheet.vue'
 import TodayItem from '@/components/TodayItem.vue'
+import TodayProgress from '@/components/TodayProgress.vue'
+import UndoToast from '@/components/UndoToast.vue'
 import { useNow } from '@/composables/useNow'
 import { usePausedReason } from '@/composables/usePausedReason'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { dayKey, formatDay } from '@/lib/dates'
+import { isDone, type Rows } from '@/lib/todayList'
 import { useMeStore } from '@/stores/me'
 import { useTodayStore } from '@/stores/today'
 
+/** How long a finger rests on a row before it is picked up. */
+const LONG_PRESS_MS = 350
+
 const me = useMeStore()
 const today = useTodayStore()
-const { state } = storeToRefs(today)
+const { state, items, savingIds, notice, problems, progress } = storeToRefs(today)
 const pausedReason = usePausedReason()
 const timezone = useTimezone()
 const now = useNow()
+const route = useRoute()
+const router = useRouter()
 
+const pausedNoticeId = useId()
+const toast = useTemplateRef<InstanceType<typeof UndoToast>>('toast')
+const container = useTemplateRef<HTMLElement>('container')
+const openMenu = ref<string | null>(null)
+const announcement = ref('')
+// The list as it was picked up: a refresh must not move rows under the finger.
+const frozen = shallowRef<Rows | null>(null)
+const liftedId = ref<string | null>(null)
+
+const rows = computed(() => frozen.value ?? items.value)
+const doneCount = computed(() => items.value.filter(isDone).length)
 const todayKey = computed(() => dayKey(now.value, timezone.value))
 const heading = computed(() => formatDay(now.value, timezone.value))
 
-function refresh(): void {
-  today.load().catch(() => undefined)
+function refresh(): Promise<boolean> {
+  today.loadProgress().catch(() => undefined)
+  today.loadRoles().catch(() => undefined)
+  return today.load()
+}
+
+function reload(): void {
+  refresh().catch(() => undefined)
 }
 
 onMounted(() => {
-  refresh()
+  reload()
   // Only the profile's timezone depends on this; the list never waits for it.
   me.load().catch(() => undefined)
 })
+// An old Undo must not be waiting when the screen is opened again.
+onBeforeUnmount(() => today.dismissNotice())
 
-useRefreshOnResume(() => today.load())
+useRefreshOnResume(refresh)
 // An app left in the foreground past midnight gets no visibility event.
-watch(todayKey, refresh)
+watch(todayKey, reload)
+
+function projectOf(cardId: string): string | null {
+  return items.value.find((row) => row.card_id === cardId)?.project_id ?? null
+}
+
+function open(cardId: string): void {
+  router.push({ query: { ...route.query, card: cardId } }).catch(() => undefined)
+}
+
+function find(selector: string): HTMLElement | null {
+  return container.value?.querySelector<HTMLElement>(selector) ?? null
+}
+
+/** A keyboard user's button may be gone with the change: take them to Undo, or to the row. */
+async function keepFocus(cardId: string): Promise<void> {
+  await nextTick()
+  if (notice.value?.canUndo) toast.value?.focusUndo()
+  else find(`[data-card-id="${cardId}"] [data-open]`)?.focus()
+}
+
+async function act(
+  action: 'finish' | 'postpone',
+  cardId: string,
+  isFromKeyboard: boolean,
+): Promise<void> {
+  const sending = today[action](cardId)
+  if (isFromKeyboard) await keepFocus(cardId)
+  await sending
+}
+
+async function undo(): Promise<void> {
+  today.undo()
+  await nextTick()
+  // The toast's button is gone; don't leave the focus nowhere.
+  if (document.activeElement === document.body) find('[data-open]')?.focus()
+}
+
+function announce(cardId: string, order: readonly string[]): void {
+  const title = items.value.find((row) => row.card_id === cardId)?.title ?? ''
+  const place = order.indexOf(cardId) + 1
+  announcement.value = `“${title}” moved to position ${place} of ${order.length}.`
+}
+
+async function moveBy(cardId: string, step: -1 | 1): Promise<void> {
+  const order = items.value.map((row) => row.card_id)
+  const from = order.indexOf(cardId)
+  const to = from + step
+  if (from === -1 || to < 0 || to >= order.length) return
+  order.splice(from, 1)
+  order.splice(to, 0, cardId)
+  announce(cardId, order)
+  const saving = today.arrange(order)
+  await nextTick()
+  // Moving the row in the document drops the focus. At either end the button used is off.
+  const direction = step === -1 ? 'up' : 'down'
+  const other = step === -1 ? 'down' : 'up'
+  const row = `[data-card-id="${cardId}"]`
+  const button =
+    find(`${row} [data-move="${direction}"]:enabled`) ?? find(`${row} [data-move="${other}"]`)
+  button?.focus()
+  await saving
+}
+
+function onSorted(sorted: Rows): void {
+  const order = sorted.map((row) => row.card_id)
+  const before = rows.value.map((row) => row.card_id)
+  const moved = liftedId.value
+  frozen.value = null
+  if (order.every((id, index) => id === before[index])) return
+  if (moved !== null) announce(moved, order)
+  today.arrange(order).catch(() => undefined)
+}
+
+function onChoose(event: { readonly item: HTMLElement }): void {
+  frozen.value = items.value
+  liftedId.value = event.item.dataset.cardId ?? null
+}
+
+function onUnchoose(): void {
+  frozen.value = null
+  // After the update that a drop sends, which still needs to know what was lifted.
+  setTimeout(() => (liftedId.value = null))
+}
+
+/** A mouse drags by the handle only, so that clicking and selecting stay as they were. */
+function isMouseOffHandle(event: Event): boolean {
+  if (!('pointerType' in event) || event.pointerType !== 'mouse') return false
+  return !(event.target instanceof Element && event.target.closest('[data-handle]'))
+}
 </script>
 
 <template>
@@ -42,32 +173,93 @@ watch(todayKey, refresh)
   <p class="mt-1 text-neutral-700 dark:text-neutral-300">
     <time :datetime="todayKey ?? undefined">{{ heading }}</time>
   </p>
-  <PausedNotice :reason="pausedReason" />
+  <PausedNotice :id="pausedNoticeId" :reason="pausedReason" />
 
-  <div class="mt-4 max-w-2xl">
-    <p v-if="state.status === 'loading'" role="status">Loading today…</p>
-    <div v-else-if="state.status === 'error'" role="alert" class="flex flex-col items-start gap-3">
-      <p>Error: {{ state.error }}</p>
-      <button
-        type="button"
-        class="min-h-11 rounded-lg border border-current px-4"
-        @click="today.retry()"
+  <div ref="container" class="max-w-2xl">
+    <TodayProgress
+      v-if="state.status === 'ready'"
+      :done="doneCount"
+      :total="items.length"
+      :projects="progress"
+    />
+    <UndoToast
+      ref="toast"
+      :notice="notice"
+      :paused-reason="pausedReason"
+      @undo="undo"
+      @dismiss="today.dismissNotice()"
+    >
+      <div
+        v-if="problems.length > 0"
+        class="pointer-events-auto max-h-40 w-full max-w-md overflow-y-auto rounded-lg border border-neutral-400 bg-white px-3 pb-2 shadow-lg dark:bg-neutral-800"
       >
-        Retry
-      </button>
+        <AdminProblems :problems="problems" @dismiss="today.dismissProblem" />
+      </div>
+    </UndoToast>
+    <p role="status" class="sr-only">{{ announcement }}</p>
+
+    <div class="mt-4">
+      <p v-if="state.status === 'loading'" role="status">Loading today…</p>
+      <div
+        v-else-if="state.status === 'error'"
+        role="alert"
+        class="flex flex-col items-start gap-3"
+      >
+        <p>Error: {{ state.error }}</p>
+        <button
+          type="button"
+          class="min-h-11 rounded-lg border border-current px-4"
+          @click="today.retry()"
+        >
+          Retry
+        </button>
+      </div>
+      <p v-else-if="items.length === 0">
+        Nothing for today. Cards you pin or that are due will show up here.
+      </p>
+      <!-- role="list": Safari drops list semantics once the markers are styled away. -->
+      <VueDraggable
+        v-else
+        tag="ol"
+        role="list"
+        class="flex flex-col gap-2"
+        :model-value="[...rows]"
+        :delay="LONG_PRESS_MS"
+        :delay-on-touch-only="true"
+        :touch-start-threshold="6"
+        :force-fallback="true"
+        :animation="0"
+        ghost-class="opacity-30"
+        :filter="isMouseOffHandle"
+        :prevent-on-filter="false"
+        :disabled="pausedReason !== null"
+        @update:model-value="onSorted"
+        @choose="onChoose"
+        @unchoose="onUnchoose"
+      >
+        <TodayItem
+          v-for="(item, index) in rows"
+          :key="item.card_id"
+          :item="item"
+          :timezone="timezone"
+          :now="now"
+          :paused-notice-id="pausedReason ? pausedNoticeId : null"
+          :can-finish="today.canFinish(item)"
+          :is-first="index === 0"
+          :is-last="index === rows.length - 1"
+          :is-saving="savingIds.has(item.card_id)"
+          :is-lifted="liftedId === item.card_id"
+          :menu-open="openMenu === item.card_id"
+          @update:menu-open="openMenu = $event ? item.card_id : null"
+          @open="open"
+          @done="act('finish', item.card_id, $event)"
+          @tomorrow="act('postpone', item.card_id, $event)"
+          @unpin="today.unpin(item.card_id)"
+          @move="moveBy(item.card_id, $event)"
+        />
+      </VueDraggable>
     </div>
-    <p v-else-if="state.data.length === 0">
-      Nothing for today. Cards you pin or that are due will show up here.
-    </p>
-    <!-- role="list": Safari drops list semantics once the markers are styled away. -->
-    <ol v-else role="list" class="flex flex-col gap-2">
-      <TodayItem
-        v-for="item in state.data"
-        :key="item.card_id"
-        :item="item"
-        :timezone="timezone"
-        :now="now"
-      />
-    </ol>
+
+    <TodayCardSheet :project-of="projectOf" :paused-reason="pausedReason" @changed="reload" />
   </div>
 </template>

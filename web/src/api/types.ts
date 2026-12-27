@@ -19,6 +19,11 @@ export type Column = components['schemas']['ColumnOut']
 export type ColumnCreate = components['schemas']['ColumnCreate']
 export type ColumnUpdate = components['schemas']['ColumnUpdate']
 
+export type TodayItem = components['schemas']['TodayItemOut']
+export type TodayPin = components['schemas']['TodayPin']
+export type TodayCard = components['schemas']['TodayCardOut']
+export type ProjectProgress = Database['public']['Functions']['week_progress']['Returns'][number]
+
 export type MemberRole = Database['public']['Enums']['member_role']
 export type ColumnCategory = Database['public']['Enums']['column_category']
 

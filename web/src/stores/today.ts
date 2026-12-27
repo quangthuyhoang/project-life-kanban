@@ -1,20 +1,99 @@
-// Today store: the caller's Today list from today_candidates(), in the order the database returns it.
-import { ref } from 'vue'
+// Today store: the caller's Today list from today_candidates(), in the order the database returns
+// it, with writes still on their way laid on top; plus the week's progress and Undo.
+import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
+import { apiErrorCode, describeWriteError } from '@/api/client'
+import { canMoveCard } from '@/lib/permissions'
 import { supabase } from '@/lib/supabase'
-import type { TodayCandidate } from '@/api/types'
+import { isDone, markDone, placeAfter, remove, reorder, unpin } from '@/lib/todayList'
+import type { Rows } from '@/lib/todayList'
+import { planRanks } from '@/lib/todayOrder'
+import { useAuthStore } from '@/stores/auth'
+import { useBoardStore } from '@/stores/board'
+import {
+  createSender,
+  dayFor,
+  sendDone,
+  sendPin,
+  sendRanks,
+  sendTomorrow,
+  sendUnpin,
+  type Day,
+  type Sent,
+  type Snapshot,
+  type Undo,
+} from '@/stores/todayWrites'
+import { createWriteQueue } from '@/stores/writeQueue'
+import type { MemberRole, ProjectProgress, TodayCandidate } from '@/api/types'
 
 export type TodayState =
   | { readonly status: 'loading' }
   | { readonly status: 'error'; readonly error: string }
-  | { readonly status: 'ready'; readonly data: readonly TodayCandidate[] }
+  | { readonly status: 'ready'; readonly data: Rows }
+
+/** The message after "done" or "tomorrow", with Undo when it can be taken back. */
+export interface TodayNotice {
+  readonly key: number
+  readonly message: string
+  readonly canUndo: boolean
+}
+
+export interface TodayProblem {
+  readonly key: number
+  readonly message: string
+}
+
+export type TodayResult =
+  | { readonly status: 'saved' }
+  | { readonly status: 'failed'; readonly message: string }
+  | { readonly status: 'abandoned' }
+
+/** A change shown over the list until a load that started after it was answered. */
+interface Change {
+  readonly key: number
+  readonly apply: (rows: Rows) => Rows
+  /** Set once answered; null while on its way. */
+  readonly settled: number | null
+  /** Kept across loads: where a card stays after being checked off. */
+  readonly isHeld?: boolean
+}
+
+interface Shown {
+  readonly key: number
+  readonly cardIds: readonly string[]
+}
+
+// The server runs one person's Today writes one at a time anyway, and their order matters.
+const QUEUE = 'today'
 
 export const useTodayStore = defineStore('today', () => {
+  const auth = useAuthStore()
   const state = ref<TodayState>({ status: 'loading' })
+  const changes = shallowRef<readonly Change[]>([])
+  const notice = shallowRef<TodayNotice | null>(null)
+  const problems = shallowRef<readonly TodayProblem[]>([])
+  const progress = shallowRef<readonly ProjectProgress[] | null>(null)
+  const roles = shallowRef<ReadonlyMap<string, MemberRole>>(new Map())
+
+  const queue = createWriteQueue<Shown>(() => auth.user?.id)
+  // The card versions the API last returned to us.
+  const versions = new Map<string, number>()
+  let undoNotice: (() => void) | null = null
+  let sequence = 0
 
   // Requests are numbered so a slow, older response can't replace what a newer one delivered.
   let latestRequest = 0
   let shownRequest = 0
+
+  /** The list to show. */
+  const items = computed<Rows>(() => {
+    if (state.value.status !== 'ready') return []
+    return changes.value.reduce((rows, change) => change.apply(rows), state.value.data)
+  })
+
+  const savingIds = computed<ReadonlySet<string>>(
+    () => new Set(queue.slow.value.flatMap((write) => write.cardIds)),
+  )
 
   /**
    * Fetches or refreshes. Never goes back to loading, so a refresh is silent. False means it failed
@@ -22,6 +101,7 @@ export const useTodayStore = defineStore('today', () => {
    */
   async function load(): Promise<boolean> {
     const request = ++latestRequest
+    const since = sequence
     try {
       // No p_day: the database decides what "today" is in the profile's timezone.
       // As a GET (the function is stable), so postgrest-js retries a dropped request.
@@ -29,6 +109,10 @@ export const useTodayStore = defineStore('today', () => {
       if (error) throw error
       if (request < shownRequest) return true
       shownRequest = request
+      // What was answered before this request started is in what it returned.
+      changes.value = changes.value.filter(
+        (change) => change.isHeld || change.settled === null || change.settled > since,
+      )
       state.value = { status: 'ready', data }
       return true
     } catch {
@@ -47,5 +131,300 @@ export const useTodayStore = defineStore('today', () => {
     await load()
   }
 
-  return { state, load, retry }
+  /** The week's numbers per project. A failure keeps what is there; with nothing, it is absent. */
+  async function loadProgress(): Promise<void> {
+    try {
+      const { data, error } = await supabase.rpc('week_progress', undefined, { get: true })
+      if (!error) progress.value = data
+    } catch {
+      // The strip is extra: the list matters, and says when the connection is down.
+    }
+  }
+
+  /** The caller's role per project, to offer only what the server will accept. */
+  async function loadRoles(): Promise<void> {
+    const userId = auth.user?.id
+    if (userId === undefined) return
+    try {
+      const { data, error } = await supabase
+        .from('project_members')
+        .select('project_id, role')
+        .eq('user_id', userId)
+      if (!error) roles.value = new Map(data.map((row) => [row.project_id, row.role]))
+    } catch {
+      // Without roles every action is offered and the server decides.
+    }
+  }
+
+  /** Whether "done" is worth offering; unknown roles leave it to the server. */
+  function canFinish(row: TodayCandidate): boolean {
+    const role = roles.value.get(row.project_id)
+    return role === undefined || canMoveCard(role, row.column_category, 'done')
+  }
+
+  function addChange(key: number, apply: Change['apply'], isHeld = false): void {
+    changes.value = [...changes.value, { key, apply, settled: null, isHeld }]
+  }
+
+  function dropChanges(key: number): void {
+    changes.value = changes.value.filter((change) => change.key !== key)
+  }
+
+  function report(message: string): void {
+    problems.value = [...problems.value, { key: ++sequence, message }]
+  }
+
+  /**
+   * Shows a change at once and sends it in turn. On failure only that change is taken back; either
+   * way the list is read again once nothing else is waiting.
+   */
+  async function write(
+    key: number,
+    cardIds: readonly string[],
+    send: (sender: ReturnType<typeof createSender>, day: Day) => Promise<Sent>,
+    onSaved: (sent: Sent) => void,
+    onFailed: (error: unknown) => string,
+  ): Promise<TodayResult> {
+    const sender = createSender(auth.user?.id)
+    const startedAt = new Date()
+    const result = await queue.run<TodayResult>(
+      QUEUE,
+      { key, cardIds },
+      async () => {
+        const day = await dayFor(startedAt)
+        const sent = await send(sender, day)
+        for (const cardId of cardIds) {
+          if (sent.version !== null) versions.set(cardId, sent.version)
+        }
+        const settled = ++sequence
+        changes.value = changes.value.map((change) =>
+          change.key === key ? { ...change, settled } : change,
+        )
+        onSaved(sent)
+        return { status: 'saved' }
+      },
+      (error) => {
+        dropChanges(key)
+        const message = onFailed(error)
+        report(message)
+        return Promise.resolve({ status: 'failed', message })
+      },
+    )
+    if (result.status !== 'abandoned' && queue.pending.value.length === 0) {
+      load().catch(() => undefined)
+      loadProgress().catch(() => undefined)
+    }
+    return result
+  }
+
+  /** The version to send, from the newest thing known about the card. */
+  function versionFor(row: TodayCandidate): (before: Snapshot | null) => number {
+    const board = useBoardStore()
+    // A save from the card sheet may still be on its way; it is made before this write is sent.
+    const sheetSave = board.hasPendingWrites(row.card_id)
+    return (before) => {
+      if (sheetSave && before) return before.card.version
+      return Math.max(row.version, versions.get(row.card_id) ?? 0)
+    }
+  }
+
+  function above(cardId: string): readonly string[] {
+    const ids = items.value.map((row) => row.card_id)
+    return ids.slice(0, ids.indexOf(cardId))
+  }
+
+  /** Runs "done" or "tomorrow" and offers to take it back. */
+  async function act(
+    row: TodayCandidate,
+    options: {
+      readonly apply: Change['apply']
+      readonly hold: Change['apply'] | null
+      readonly canUndo: boolean
+      readonly message: string
+      readonly failure: string
+      readonly send: (
+        sender: ReturnType<typeof createSender>,
+        day: Day,
+        version: (before: Snapshot | null) => number,
+      ) => Promise<Sent>
+    },
+  ): Promise<void> {
+    const key = ++sequence
+    const places = above(row.card_id)
+    const version = versionFor(row)
+    const board = useBoardStore()
+    let undo: Undo | null = null
+    let isUndone = false
+
+    addChange(key, options.apply)
+    if (options.hold) addChange(key, options.hold, true)
+    // The newest action replaces the message: one Undo at a time.
+    notice.value = { key, message: options.message, canUndo: options.canUndo }
+    undoNotice = () => {
+      isUndone = true
+      // The place held for a done card stays until the undo is in: it may be refused.
+      changes.value = changes.value.filter((change) => change.key !== key || change.isHeld)
+      const undoKey = ++sequence
+      addChange(undoKey, (rows) => placeAfter(rows, row, places))
+      // Queued after the action, so `undo` is set by the time this is sent.
+      write(
+        undoKey,
+        [row.card_id],
+        async () => {
+          if (!undo) {
+            dropChanges(undoKey)
+            return { version: null, undo: null }
+          }
+          return { version: await undo.run(), undo: null }
+        },
+        () => dropChanges(key),
+        (error) =>
+          apiErrorCode(error) === 'version_conflict'
+            ? `“${row.title}” was changed somewhere else, so it was not undone.`
+            : `Could not undo “${row.title}”. ${describeWriteError(error)}`,
+      ).catch(() => undefined)
+    }
+
+    await write(
+      key,
+      [row.card_id],
+      async (sender, day) => {
+        await board.settled(row.card_id)
+        return options.send(sender, day, version)
+      },
+      (sent) => {
+        undo = sent.undo
+        // Nothing to take back after all (the card was already done, or could not be read first).
+        if (!undo && !isUndone && notice.value?.key === key) {
+          notice.value = { ...notice.value, canUndo: false }
+        }
+      },
+      (error) => {
+        if (notice.value?.key === key) notice.value = null
+        return `“${row.title}” ${options.failure}. ${describeWriteError(error)}`
+      },
+    )
+  }
+
+  function find(cardId: string): TodayCandidate | undefined {
+    return items.value.find((row) => row.card_id === cardId)
+  }
+
+  /** Completes a card: it stays in its place, struck through. */
+  async function finish(cardId: string): Promise<void> {
+    const row = find(cardId)
+    if (!row || isDone(row) || !canFinish(row)) return
+    const role = roles.value.get(row.project_id)
+    const canUndo = role !== undefined && canMoveCard(role, 'done', row.column_category)
+    const doneAt = new Date().toISOString()
+    const places = above(cardId)
+    await act(row, {
+      apply: (rows) => markDone(rows, cardId, doneAt),
+      // A newly pinned card gets the last rank, which would move it on the next load.
+      hold: (rows) => {
+        const now = rows.find((other) => other.card_id === cardId)
+        return now ? placeAfter(rows, now, places) : rows
+      },
+      canUndo,
+      message: canUndo
+        ? `“${row.title}” marked done.`
+        : `“${row.title}” marked done. Your role can’t move it back.`,
+      failure: 'was not marked done',
+      send: (sender, day, version) => sendDone(sender, cardId, day, version, canUndo),
+    })
+  }
+
+  /** Moves a card to tomorrow: it leaves the list. */
+  async function postpone(cardId: string): Promise<void> {
+    const row = find(cardId)
+    if (!row || isDone(row)) return
+    await act(row, {
+      apply: (rows) => remove(rows, cardId),
+      hold: null,
+      canUndo: true,
+      message: `“${row.title}” moved to tomorrow.`,
+      failure: 'was not moved to tomorrow',
+      send: (sender, day, version) => sendTomorrow(sender, cardId, day, version),
+    })
+  }
+
+  function undo(): void {
+    if (!notice.value?.canUndo) return
+    notice.value = null
+    undoNotice?.()
+  }
+
+  function pinWrite(
+    cardId: string,
+    apply: Change['apply'],
+    send: typeof sendPin,
+    failure: string,
+  ): Promise<TodayResult> {
+    const key = ++sequence
+    const title = find(cardId)?.title
+    addChange(key, apply)
+    return write(
+      key,
+      [cardId],
+      (sender, day) => send(sender, cardId, day),
+      () => undefined,
+      (error) =>
+        `${title === undefined ? 'The card' : `“${title}”`} ${failure}. ${describeWriteError(error)}`,
+    )
+  }
+
+  /** Pins a card to today; it shows up with the next load. */
+  function pin(cardId: string): Promise<TodayResult> {
+    return pinWrite(cardId, (rows) => rows, sendPin, 'was not pinned')
+  }
+
+  function removePin(cardId: string): Promise<TodayResult> {
+    return pinWrite(cardId, (rows) => unpin(rows, cardId), sendUnpin, 'was not unpinned')
+  }
+
+  /** Saves a new order of the whole list. */
+  async function arrange(order: readonly string[]): Promise<void> {
+    const writes = planRanks(items.value, order)
+    const key = ++sequence
+    // The new order replaces the places held for done cards.
+    changes.value = changes.value.filter((change) => !change.isHeld)
+    addChange(key, (rows) => reorder(rows, order, writes))
+    await write(
+      key,
+      writes.map((entry) => entry.cardId),
+      (sender, day) => sendRanks(sender, writes, day),
+      () => undefined,
+      (error) => `The new order was not saved. ${describeWriteError(error)}`,
+    )
+  }
+
+  function dismissNotice(): void {
+    notice.value = null
+  }
+
+  function dismissProblem(key: number): void {
+    problems.value = problems.value.filter((problem) => problem.key !== key)
+  }
+
+  return {
+    state,
+    items,
+    savingIds,
+    notice,
+    problems,
+    progress,
+    load,
+    retry,
+    loadProgress,
+    loadRoles,
+    canFinish,
+    finish,
+    postpone,
+    undo,
+    pin,
+    unpin: removePin,
+    arrange,
+    dismissNotice,
+    dismissProblem,
+  }
 })

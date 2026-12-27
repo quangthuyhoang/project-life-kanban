@@ -16,6 +16,9 @@ import type {
   Project,
   ProjectCreate,
   ProjectUpdate,
+  TodayCard,
+  TodayItem,
+  TodayPin,
 } from '@/api/types'
 
 /** What the UI shows about the server: reachable, reachable but unhealthy, or unreachable. */
@@ -364,6 +367,54 @@ export function createColumn(projectId: string, body: ColumnCreate): Promise<Col
 export function updateColumn(columnId: string, body: ColumnUpdate): Promise<Column> {
   const path = `/api/columns/${encodeURIComponent(columnId)}`
   return apiFetch(path, { method: 'PATCH', body: JSON.stringify(body) }, parseColumn)
+}
+
+const TODAY_ITEM_FIELD_CHECKS = {
+  card_id: isString,
+  day: isString,
+  rank: isNumber,
+  done_at: isNullableString,
+} satisfies Record<keyof TodayItem, (value: unknown) => boolean>
+
+function isTodayItem(value: unknown): value is TodayItem {
+  return passes(value, TODAY_ITEM_FIELD_CHECKS)
+}
+
+function parseTodayItem(value: unknown): TodayItem {
+  if (!isTodayItem(value)) throw new ApiError(200, 'Unexpected response')
+  return value
+}
+
+function parseTodayCard(value: unknown): TodayCard {
+  if (typeof value !== 'object' || value === null) throw new ApiError(200, 'Unexpected response')
+  return {
+    item: parseTodayItem(Reflect.get(value, 'item')),
+    card: parseCard(Reflect.get(value, 'card')),
+  }
+}
+
+const todayPath = (day: string, cardId: string): string =>
+  `/api/today/items/${encodeURIComponent(day)}/${encodeURIComponent(cardId)}`
+
+/** Pins a card to a day, or re-ranks it. */
+export function pinToday(body: TodayPin): Promise<TodayItem> {
+  const init = { method: 'POST', body: JSON.stringify(body) }
+  return apiFetch('/api/today/items', init, parseTodayItem)
+}
+
+/** Takes a card off a day, with its unfinished pins of earlier days. */
+export function unpinToday(day: string, cardId: string): Promise<void> {
+  return apiFetch(todayPath(day, cardId), { method: 'DELETE' }, () => undefined)
+}
+
+export function finishToday(day: string, cardId: string, version: number): Promise<TodayCard> {
+  const init = { method: 'POST', body: JSON.stringify({ version }) }
+  return apiFetch(`${todayPath(day, cardId)}/done`, init, parseTodayCard)
+}
+
+export function moveToTomorrow(day: string, cardId: string, version: number): Promise<TodayCard> {
+  const init = { method: 'POST', body: JSON.stringify({ version }) }
+  return apiFetch(`${todayPath(day, cardId)}/tomorrow`, init, parseTodayCard)
 }
 
 /** The `code` of a domain error (`version_conflict`, `forbidden`...), or null. */

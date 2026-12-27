@@ -7,6 +7,7 @@ import CardAddForm from '@/components/CardAddForm.vue'
 import CardFields from '@/components/CardFields.vue'
 import CardMoveList from '@/components/CardMoveList.vue'
 import CardProblem from '@/components/CardProblem.vue'
+import TodayPinButton from '@/components/TodayPinButton.vue'
 import type { CardDraft } from '@/lib/cardForm'
 import { canMoveCard, roleAllows } from '@/lib/permissions'
 import type { CardDetail, SheetProblem } from '@/composables/useCardSheet'
@@ -190,6 +191,11 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
       <p v-if="column" :class="HINT">
         In <strong class="wrap-anywhere">{{ column.name }}</strong>
       </p>
+      <TodayPinButton
+        v-if="!isAccessLost"
+        :card-id="detail.card.id"
+        :paused-reason="pausedReason"
+      />
       <div class="flex flex-col gap-2">
         <div class="flex gap-2">
           <button

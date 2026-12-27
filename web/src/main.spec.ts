@@ -19,7 +19,8 @@ vi.mock('virtual:pwa-register/vue', async () => {
 })
 vi.mock('@/api/client', () => ({
   getHealth: vi.fn().mockResolvedValue('online'),
-  getMe: vi.fn(),
+  // The Today screen it lands on may still be loading when the test ends.
+  getMe: vi.fn(() => new Promise(() => undefined)),
   ApiError: class ApiError extends Error {},
 }))
 

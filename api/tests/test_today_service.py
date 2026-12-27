@@ -196,6 +196,71 @@ async def test_huge_ranks_are_brought_back_into_range(
     assert await ranks(db_session, board.owner) == [(DAY, second.id, 1000), (DAY, first.id, 2000)]
 
 
+# --- earlier unfinished pins ---------------------------------------------------
+
+LAST_WEEK = DAY - timedelta(days=7)
+YESTERDAY = DAY - timedelta(days=1)
+
+
+async def pins_of_an_unfinished_card(
+    session: AsyncSession, board: Board
+) -> tuple[uuid.UUID, Card, Card]:
+    """Pins on two earlier days, a checked-off one between them, another card and person."""
+    editor = board.users[MemberRole.EDITOR]
+    card, other = await make_card(session, board), await make_card(session, board)
+    await pin(session, board.owner, card, LAST_WEEK)
+    await pin(session, board.owner, card, YESTERDAY)
+    checked = await pin(session, board.owner, card, DAY - timedelta(days=3))
+    checked.done_at = datetime.now(UTC)
+    await session.flush()
+    await pin(session, board.owner, other, YESTERDAY)
+    await pin(session, editor, card, YESTERDAY)
+    return editor, card, other
+
+
+async def assert_only_unfinished_pins_left(
+    session: AsyncSession, board: Board, editor: uuid.UUID, card: Card, other: Card, *kept: date
+) -> None:
+    mine = {(item.day, item.card_id) for item in await today_pins(session, board.owner)}
+    assert mine == {
+        (DAY - timedelta(days=3), card.id),
+        (YESTERDAY, other.id),
+        *((day, card.id) for day in kept),
+    }
+    assert [item.day for item in await today_pins(session, editor)] == [YESTERDAY]
+
+
+async def test_unpin_also_removes_the_callers_earlier_unfinished_pins(
+    db_session: AsyncSession, board: Board
+) -> None:
+    editor, card, other = await pins_of_an_unfinished_card(db_session, board)
+    await pin(db_session, board.owner, card, NEXT_DAY)
+
+    await today.unpin_card(db_session, user_id=board.owner, card_id=card.id, day=DAY)
+
+    await assert_only_unfinished_pins_left(db_session, board, editor, card, other, NEXT_DAY)
+
+
+async def test_tomorrow_also_removes_the_callers_earlier_unfinished_pins(
+    db_session: AsyncSession, board: Board
+) -> None:
+    editor, card, other = await pins_of_an_unfinished_card(db_session, board)
+
+    await tomorrow(db_session, board.owner, card)
+
+    await assert_only_unfinished_pins_left(db_session, board, editor, card, other, NEXT_DAY)
+
+
+async def test_done_and_pinning_keep_earlier_pins(db_session: AsyncSession, board: Board) -> None:
+    card = await make_card(db_session, board)
+    await pin(db_session, board.owner, card, YESTERDAY)
+
+    await pin(db_session, board.owner, card)
+    await done(db_session, board.owner, card)
+
+    assert [item.day for item in await today_pins(db_session, board.owner)] == [YESTERDAY, DAY]
+
+
 # --- done ----------------------------------------------------------------------
 
 

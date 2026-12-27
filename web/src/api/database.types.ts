@@ -614,6 +614,17 @@ export type Database = {
           source: Database['public']['Enums']['card_source']
           start_at: string
           title: string
+          version: number
+        }[]
+      }
+      week_progress: {
+        Args: { p_day?: string }
+        Returns: {
+          color: string
+          done: number
+          name: string
+          open: number
+          project_id: string
         }[]
       }
     }

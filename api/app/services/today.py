@@ -40,9 +40,13 @@ async def pin_card(
 
 
 async def unpin_card(session: AsyncSession, *, user_id: UUID, card_id: UUID, day: date) -> None:
-    """Take a card off the caller's list for a day; repeating it changes nothing."""
+    """Take a card off the caller's list for a day; repeating it changes nothing.
+
+    Unfinished pins of earlier days go too, or the card would carry over and come back.
+    """
     await _lock_list(session, user_id)
     await _require_visible(session, card_id, user_id)
+    await _delete_unfinished_before(session, user_id=user_id, card_id=card_id, day=day)
     await _delete_pin(session, user_id=user_id, card_id=card_id, day=day)
 
 
@@ -84,7 +88,8 @@ async def move_to_tomorrow(
     """Move the pin to the next day, and with it the due date of a card that is due by `day`.
 
     A caller who may not edit the card moves only their pin. `version` is checked only when
-    the due date has to change. Returns the next day's pin.
+    the due date has to change. Unfinished pins of earlier days are removed. Returns the next
+    day's pin.
     """
     await _lock_list(session, user_id)
     card, role = await _require_visible(session, card_id, user_id)
@@ -103,6 +108,7 @@ async def move_to_tomorrow(
                 data=CardUpdate(version=version, due_at=same_time_on(card.due_at, next_day, zone)),
             )
 
+    await _delete_unfinished_before(session, user_id=user_id, card_id=card_id, day=day)
     await _delete_pin(session, user_id=user_id, card_id=card_id, day=day)
     item = await _save_pin(session, user_id=user_id, card_id=card_id, day=next_day, rank=None)
     return item, card
@@ -185,6 +191,24 @@ async def _delete_pin(session: AsyncSession, *, user_id: UUID, card_id: UUID, da
     await session.execute(
         delete(TodayItem).where(
             TodayItem.user_id == user_id, TodayItem.day == day, TodayItem.card_id == card_id
+        )
+    )
+
+
+async def _delete_unfinished_before(
+    session: AsyncSession, *, user_id: UUID, card_id: UUID, day: date
+) -> None:
+    """Drop the card's unchecked pins of days before `day`.
+
+    Call it before touching the day's own pin, so rows are locked in day order. Reopening cards
+    locks only checked pins, so the two never wait on each other here.
+    """
+    await session.execute(
+        delete(TodayItem).where(
+            TodayItem.user_id == user_id,
+            TodayItem.card_id == card_id,
+            TodayItem.day < day,
+            TodayItem.done_at.is_(None),
         )
     )
 

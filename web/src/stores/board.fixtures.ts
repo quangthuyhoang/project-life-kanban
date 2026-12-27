@@ -77,6 +77,8 @@ export interface FakeRequest {
   columns: string
   readonly filters: Record<string, unknown>
   readonly order: string[]
+  /** `lte` filters, as column and upper bound. */
+  readonly upTo: Record<string, string>
   range: readonly [number, number] | null
   isSingle: boolean
 }
@@ -103,8 +105,10 @@ export function createFakeDb() {
       db.intercept = null
     },
     answer(request: FakeRequest): FakeResponse {
-      const rows = (tables[request.table] ?? []).filter((row) =>
-        Object.entries(request.filters).every(([column, value]) => row[column] === value),
+      const rows = (tables[request.table] ?? []).filter(
+        (row) =>
+          Object.entries(request.filters).every(([column, value]) => row[column] === value) &&
+          Object.entries(request.upTo).every(([column, bound]) => String(row[column]) <= bound),
       )
       if (request.isSingle) return { data: rows[0] ?? null, error: null, count: null }
       const [from, to] = request.range ?? [0, rows.length]
@@ -117,6 +121,7 @@ export function createFakeDb() {
         columns: '',
         filters: {},
         order: [],
+        upTo: {},
         range: null,
         isSingle: false,
       }
@@ -127,6 +132,10 @@ export function createFakeDb() {
         },
         eq(column: string, value: unknown) {
           request.filters[column] = value
+          return builder
+        },
+        lte(column: string, bound: string) {
+          request.upTo[column] = bound
           return builder
         },
         is() {
