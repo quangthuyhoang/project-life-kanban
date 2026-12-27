@@ -48,7 +48,7 @@ export const UNDO_MS = 6_000
 <template>
   <!-- Always here, so that screen readers notice the message arriving. -->
   <div
-    class="pointer-events-none fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-20 flex justify-center md:bottom-4 md:left-60"
+    class="pointer-events-none fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom)+var(--update-prompt-space,0px))] z-20 flex justify-center md:bottom-[calc(1rem+var(--update-prompt-space,0px))] md:left-60"
   >
     <div
       :class="

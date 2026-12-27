@@ -76,6 +76,10 @@ export interface CardWrites {
   create: (queue: string, created: BoardCard, send: () => Promise<Card>) => Promise<WriteResult>
   edit: (edit: Edit) => Promise<WriteResult>
   hasPending: (cardId: string) => boolean
+  /** A version found to hold what the user saved, though the save's own answer was lost. */
+  noteSaved: (cardId: string, version: number) => void
+  /** The newest version known to hold what the user saved here; 0 when there is none. */
+  savedVersion: (cardId: string) => number
   /** Resolves when the writes to this card made so far have been answered or given up on. */
   settled: (cardId: string) => Promise<void>
 }
@@ -88,6 +92,7 @@ export function createCardWrites(deps: Dependencies): CardWrites {
   // write was made.
   const ownVersions = new Map<string, Map<number, { to: number; key: number }>>()
   const readAt = new Map<string, number>()
+  const noted = new Map<string, number>()
   let sequence = 0
 
   const tick = (): number => ++sequence
@@ -180,6 +185,13 @@ export function createCardWrites(deps: Dependencies): CardWrites {
       )
     },
     hasPending: (cardId) => pending.value.some((write) => write.cardId === cardId),
+    noteSaved(cardId, version): void {
+      noted.set(cardId, Math.max(version, noted.get(cardId) ?? 0))
+    },
+    savedVersion(cardId): number {
+      const made = [...(ownVersions.get(cardId)?.values() ?? [])].map((link) => link.to)
+      return Math.max(0, noted.get(cardId) ?? 0, ...made)
+    },
     settled: queue.settled,
   }
 }

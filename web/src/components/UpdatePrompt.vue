@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Toast that offers a service-worker update (or confirms offline readiness) on every route.
-import { computed, onScopeDispose, watch } from 'vue'
+import { computed, onScopeDispose, useTemplateRef, watch } from 'vue'
 import { useRegisterSW } from 'virtual:pwa-register/vue'
 
 // On phones the bottom tab bar (3.5rem plus safe area) sits where the toast would be.
@@ -28,6 +28,31 @@ onScopeDispose(() => clearTimeout(hideTimer))
 
 const isVisible = computed(() => needRefresh.value || offlineReady.value)
 
+// Other messages at the foot of the screen (UndoToast) stack above this one by this much.
+const SPACE = '--update-prompt-space'
+const GAP_PX = 8
+const card = useTemplateRef<HTMLElement>('card')
+let observer: ResizeObserver | null = null
+
+function claimSpace(element: HTMLElement | null): void {
+  observer?.disconnect()
+  observer = null
+  const { style } = document.documentElement
+  if (!element) {
+    style.removeProperty(SPACE)
+    return
+  }
+  const measure = (): void => style.setProperty(SPACE, `${element.offsetHeight + GAP_PX}px`)
+  measure()
+  // The text wraps differently when the screen turns.
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(measure)
+    observer.observe(element)
+  }
+}
+watch(card, claimSpace, { flush: 'post' })
+onScopeDispose(() => claimSpace(null))
+
 function dismiss(): void {
   needRefresh.value = false
   offlineReady.value = false
@@ -51,6 +76,7 @@ function reload(): void {
   >
     <div
       v-if="isVisible"
+      ref="card"
       class="pointer-events-auto flex w-full max-w-md items-center justify-between gap-3 rounded-xl border border-neutral-300 bg-white px-4 py-2 text-sm text-neutral-900 shadow-lg motion-safe:transition-opacity dark:border-neutral-600 dark:bg-neutral-800 dark:text-neutral-100"
     >
       <p v-if="needRefresh">New version available</p>

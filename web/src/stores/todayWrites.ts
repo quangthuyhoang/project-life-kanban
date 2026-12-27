@@ -2,6 +2,8 @@
 // A request with no answer may still have landed, so the rows are read before it counts as failed.
 import {
   ApiError,
+  apiErrorCode,
+  getHealth,
   finishToday,
   getMe,
   moveToTomorrow,
@@ -17,6 +19,7 @@ import { useAuthStore } from '@/stores/auth'
 import { READ_TIMEOUT_MS } from '@/stores/board'
 import { useMeStore } from '@/stores/me'
 import type { Card, Tables } from '@/api/types'
+import type { Rows } from '@/lib/todayList'
 import type { RankWrite } from '@/lib/todayOrder'
 
 export type CardBefore = Pick<
@@ -49,6 +52,51 @@ export interface Sent {
   /** The card's version as last returned, or null when the action doesn't say. */
   readonly version: number | null
   readonly undo: Undo | null
+}
+
+/** A queued write that was never sent, because the server had stopped answering. */
+export class NotSentError extends Error {
+  constructor() {
+    super('The server is not answering')
+    this.name = 'NotSentError'
+  }
+}
+
+export function isUnanswered(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 0
+}
+
+/**
+ * For writes that waited behind one that got no answer: they share one quick look at the server, so
+ * that each doesn't wait out its own time limit. A server that answers it, however slowly it does
+ * the writes, is sent them all.
+ */
+export function createSilence() {
+  let upTo = 0
+  let answers: Promise<boolean> | null = null
+
+  return {
+    /** A write got no answer; `latest` is the key of the newest write made by then. */
+    begin(latest: number): void {
+      upTo = latest
+      answers = null
+    },
+    async check(key: number): Promise<void> {
+      if (key > upTo) return
+      answers ??= getHealth().then((status) => status !== 'offline')
+      if (!(await answers)) throw new NotSentError()
+    },
+  }
+}
+
+/** The list as the server has it now. */
+export async function readList(): Promise<Rows> {
+  const { data, error } = await within(
+    READ_TIMEOUT_MS,
+    supabase.rpc('today_candidates', undefined, { get: true }),
+  )
+  if (error) throw error
+  return data
 }
 
 export function dayAfter(day: string): string {
@@ -139,7 +187,10 @@ async function unpin(sender: Sender, cardId: string, day: string): Promise<true>
       await unpinToday(day, cardId)
       return true as const
     },
-    async () => (pinOn(await readPins(cardId, day), day) ? null : true),
+    async () => {
+      const pins = await readPins(cardId, day)
+      return pinOn(pins, day) || leftOver(pins, day).length > 0 ? null : true
+    },
   )
 }
 
@@ -161,21 +212,34 @@ async function pin(
   )
 }
 
-/** PATCHes the card back, taking a lost answer as saved when the card already reads that way. */
+/**
+ * PATCHes the card back. A card that already reads as wanted counts as saved, both when there was
+ * no answer and when the version is refused: a browser sends a request again by itself after a
+ * dropped answer, and the first one may have landed.
+ */
 async function patchBack(
   sender: Sender,
   cardId: string,
   changes: Parameters<typeof updateCard>[1],
   isBack: (card: CardBefore) => boolean,
 ): Promise<number> {
-  const saved = await sender.send<Pick<Card, 'version'>>(
-    () => updateCard(cardId, changes),
-    async () => {
-      const { card } = await readSnapshot(cardId, '0001-01-01')
-      return isBack(card) ? card : null
-    },
-  )
-  return saved.version
+  const readBack = async (): Promise<Pick<Card, 'version'> | null> => {
+    const { card } = await readSnapshot(cardId, '0001-01-01')
+    // Never past our own change: what came after it is somebody's we haven't seen.
+    return isBack(card) ? { version: Math.min(card.version, changes.version + 1) } : null
+  }
+  try {
+    const saved = await sender.send<Pick<Card, 'version'>>(
+      () => updateCard(cardId, changes),
+      readBack,
+    )
+    return saved.version
+  } catch (error) {
+    if (apiErrorCode(error) !== 'version_conflict') throw error
+    const found = await readBack().catch(() => null)
+    if (!found) throw error
+    return found.version
+  }
 }
 
 export async function sendDone(
@@ -184,12 +248,13 @@ export async function sendDone(
   { day }: Day,
   version: (before: Snapshot | null) => number,
   canUndo: boolean,
+  rank: number | null,
 ): Promise<Sent> {
   // Without the snapshot the action still goes out; it just can't be undone.
   const before = await readSnapshot(cardId, day).catch(() => null)
   const sent = version(before)
   const card = await sender.send<Pick<Card, 'version'>>(
-    async () => (await finishToday(day, cardId, sent)).card,
+    async () => (await finishToday(day, cardId, sent, rank)).card,
     async () => {
       const after = await readSnapshot(cardId, day)
       return pinOn(after.pins, day)?.done_at ? after.card : null
@@ -202,7 +267,12 @@ export async function sendDone(
   const run = async (): Promise<number> => {
     const { column_id, position } = before.card
     const changes = { column_id, position, version: card.version }
-    const restored = await patchBack(sender, cardId, changes, (now) => now.completed_at === null)
+    const restored = await patchBack(
+      sender,
+      cardId,
+      changes,
+      (now) => now.completed_at === null && now.column_id === column_id,
+    )
     if (!pinOn(before.pins, day)) {
       // Removing the pin that "done" made also removes earlier unfinished ones: put those back.
       await unpin(sender, cardId, day)

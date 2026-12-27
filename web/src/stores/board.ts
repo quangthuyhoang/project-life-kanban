@@ -496,6 +496,8 @@ export const useBoardStore = defineStore('board', () => {
     savingIds: writes.savingIds,
     isPendingCard: isPending,
     hasPendingWrites: writes.hasPending,
+    noteSaved: writes.noteSaved,
+    savedVersion: writes.savedVersion,
     settled: writes.settled,
     isWriting: computed(() => writes.pending.value.length > 0),
     createCard,

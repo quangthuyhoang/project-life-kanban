@@ -16,11 +16,14 @@ vi.mock('@/api/client', async (original) => ({
   finishToday: vi.fn(),
   moveToTomorrow: vi.fn(),
   updateCard: vi.fn(),
+  // The real one would ask whatever listens on the API's port.
+  getHealth: vi.fn(),
 }))
 
 import {
   ApiError,
   finishToday,
+  getHealth,
   getMe,
   moveToTomorrow,
   pinToday,
@@ -129,6 +132,7 @@ beforeEach(() => {
   signIn('u1')
   sent = []
   vi.mocked(getMe).mockResolvedValue({ timezone: 'America/Chicago' } as never)
+  vi.mocked(getHealth).mockResolvedValue('online')
   vi.mocked(finishToday).mockImplementation((...args) => {
     sent.push(['done', ...args])
     return Promise.resolve(answer(args[2] + 1))
@@ -164,7 +168,7 @@ describe('done', () => {
     await flushPromises()
     request.resolve(answer(5))
     await finishing
-    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 4)
+    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 4, 1000)
   })
 
   it('keeps the card where it was when the server lists it elsewhere afterwards', async () => {
@@ -350,7 +354,48 @@ describe('a save from the card sheet still on its way', () => {
     save.resolve({ id: 'a', project_id: 'p1', version: 2 } as never)
     await finishing
 
-    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 2)
+    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 2, 1000)
+  })
+})
+
+describe("the user's own save, before the list has caught up", () => {
+  /** A save from the sheet that is answered while the list still shows the old version. */
+  async function saved() {
+    const store = await loaded(a())
+    vi.mocked(updateCard).mockResolvedValue({ id: 'a', project_id: 'p1', version: 2 } as never)
+    await useBoardStore().updateCard('a', { title: 'New' }, 1)
+    db.tables.cards = [cardRow({ version: 2 })]
+    return store
+  }
+
+  it('is the version "done" is sent on', async () => {
+    const store = await saved()
+    await store.finish('a')
+    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 2, 1000)
+  })
+
+  it('is the version "tomorrow" is sent on', async () => {
+    const store = await saved()
+    await store.postpone('a')
+    expect(moveToTomorrow).toHaveBeenCalledWith(DAY, 'a', 2)
+  })
+
+  it('is not the version of somebody else’s change that was only read', async () => {
+    const store = await loaded(a())
+    db.tables.cards = [cardRow({ version: 3 })]
+    await store.finish('a')
+    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 1, 1000)
+  })
+
+  it('is not the version after a save that failed', async () => {
+    const store = await loaded(a())
+    const save = hold(vi.mocked(updateCard))
+    const saving = useBoardStore().updateCard('a', { title: 'New' }, 1)
+    const finishing = store.finish('a')
+    db.tables.cards = [cardRow({ version: 3 })]
+    save.reject(conflict)
+    await Promise.all([saving, finishing])
+    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 1, 1000)
   })
 })
 
@@ -448,6 +493,8 @@ describe('undo of done', () => {
     const store = await loaded(a())
     serves(a({ done_at: NOW.toISOString(), column_category: 'done' }))
     await store.finish('a')
+    // The card as somebody else's change left it: not back where it was.
+    db.tables.cards = [cardRow({ version: 3, completed_at: NOW.toISOString() })]
     vi.mocked(updateCard).mockRejectedValue(conflict)
     sent = []
     store.undo()
@@ -463,6 +510,7 @@ describe('undo of done', () => {
     const store = await loaded(b, a(), c)
     serves(a({ done_at: NOW.toISOString(), rank: 1 }), b, c)
     await store.finish('a')
+    db.tables.cards = [cardRow({ version: 3, completed_at: NOW.toISOString() })]
     vi.mocked(updateCard).mockRejectedValue(conflict)
     store.undo()
     await flushPromises()
@@ -552,6 +600,7 @@ describe('undo of tomorrow', () => {
     movesDueDate()
     const store = await loaded(a({ due_at: DUE }))
     await store.postpone('a')
+    db.tables.cards = [cardRow({ version: 3, due_at: DUE_NEXT })]
     vi.mocked(updateCard).mockRejectedValue(conflict)
     sent = []
     store.undo()
@@ -716,5 +765,230 @@ describe('what is left to say', () => {
     request.resolve()
     await removing
     expect(store.isWriting).toBe(false)
+  })
+})
+
+describe('a carried card', () => {
+  it('is not taken as unpinned while its earlier pin is still there', async () => {
+    db.tables.today_items = [pinRow(EARLIER, 3)]
+    const store = await loaded(a({ reasons: ['carried_over'] }))
+    vi.mocked(unpinToday).mockRejectedValue(lost)
+    expect(await store.unpin('a', CARD)).toMatchObject({ status: 'failed' })
+    expect(failed()).toMatchObject([{ kind: 'pin', isPinned: false }])
+    expect(shown(store)).toEqual(['a'])
+  })
+
+  it('counts as unpinned once no unfinished pin is left', async () => {
+    db.tables.today_items = [pinRow(EARLIER, 3, NOW.toISOString())]
+    const store = await loaded(a({ reasons: ['carried_over'] }))
+    vi.mocked(unpinToday).mockRejectedValue(lost)
+    expect(await store.unpin('a', CARD)).toEqual({ status: 'saved' })
+  })
+})
+
+describe('ranks planned ahead of the answers', () => {
+  const down = new ApiError(503, 'down')
+  const x = candidate({ card_id: 'x', rank: 1000 })
+  const y = candidate({ card_id: 'y', rank: 2000 })
+  const ranks = () => sent.filter((call) => call[0] === 'pin').map((call) => [call[2], call[3]])
+
+  it('gives a done card the next rank, and plans a reorder past it', async () => {
+    const store = await loaded(x, y, a(), b)
+    const request = hold(vi.mocked(finishToday))
+    const finishing = store.finish('a')
+    expect(store.items.find((row) => row.card_id === 'a')?.rank).toBe(3000)
+    const saving = store.arrange(['x', 'y', 'b', 'a'])
+    await flushPromises()
+    request.resolve(answer(2))
+    await Promise.all([finishing, saving])
+    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 1, 3000)
+    // Between y and the rank "done" was sent, though that answer was still out.
+    expect(ranks()).toEqual([['b', 2500]])
+  })
+
+  it('leaves a rank a done card already has', async () => {
+    const store = await loaded(x, y)
+    await store.finish('x')
+    expect(finishToday).toHaveBeenCalledWith(DAY, 'x', 1, null)
+  })
+
+  it('plans a waiting reorder again when the one before it failed', async () => {
+    const store = await loaded(x, y, a({ rank: 3000 }))
+    vi.mocked(pinToday).mockRejectedValueOnce(down)
+    const first = store.arrange(['y', 'x', 'a'])
+    const second = store.arrange(['y', 'a', 'x'])
+    await Promise.all([first, second])
+    // Planned on the server's x, y, a: only x has to move for y, a, x.
+    expect(ranks()).toEqual([['x', 4000]])
+    expect(failed()).toMatchObject([{ kind: 'order' }])
+  })
+
+  it('plans a waiting "done" again from the server after a failure', async () => {
+    const store = await loaded(x, y, a())
+    vi.mocked(pinToday).mockRejectedValueOnce(down)
+    const first = store.arrange(['y', 'x', 'a'])
+    // Planned past a new rank that is never saved.
+    const finishing = store.finish('a')
+    expect(store.items.find((row) => row.card_id === 'a')?.rank).toBe(4000)
+    await Promise.all([first, finishing])
+    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 1, 3000)
+  })
+
+  it('still sends "done" when the list to plan it from cannot be read', async () => {
+    const store = await loaded(x, y, a())
+    vi.mocked(pinToday).mockRejectedValueOnce(down)
+    const first = store.arrange(['y', 'x', 'a'])
+    rpc.mockResolvedValue({ data: null, error: { message: 'down' } })
+    const finishing = store.finish('a')
+    await Promise.all([first, finishing])
+    // Without a rank, the server picks one.
+    expect(finishToday).toHaveBeenCalledWith(DAY, 'a', 1, null)
+  })
+
+  it('reads the list before a reorder that follows a pin, whose rank the server picked', async () => {
+    const store = await loaded(x, a())
+    serves(x, a({ rank: 2000 }))
+    const pinning = store.pin('a', CARD)
+    const saving = store.arrange(['a', 'x'])
+    await Promise.all([pinning, saving])
+    expect(ranks()).toEqual([
+      ['a', undefined],
+      ['x', 3000],
+    ])
+  })
+
+  it('says so when a reorder that has to be planned again cannot read the list', async () => {
+    const store = await loaded(x, y)
+    vi.mocked(pinToday).mockRejectedValueOnce(down)
+    const first = store.arrange(['y', 'x'])
+    rpc.mockResolvedValue({ data: null, error: { message: 'down' } })
+    const second = store.arrange(['x', 'y'])
+    await Promise.all([first, second])
+    expect(pinToday).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('an earlier reorder that failed', () => {
+  it('stays said when one already waiting is saved', async () => {
+    const store = await loaded(a(), b)
+    vi.mocked(pinToday).mockRejectedValueOnce(new ApiError(503, 'down'))
+    const first = store.arrange(['b', 'a'])
+    const second = store.arrange(['b', 'a'])
+    await Promise.all([first, second])
+    expect(failed()).toMatchObject([{ kind: 'order' }])
+  })
+})
+
+describe('a server that stops answering', () => {
+  const rows = ['a', 'b', 'c', 'd'].map((card_id) => candidate({ card_id }))
+
+  async function fourSwipes() {
+    const store = await loaded(...rows)
+    db.tables.cards = rows.map((row) => cardRow({ id: row.card_id }))
+    const first = hold(vi.mocked(moveToTomorrow))
+    const all = rows.map((row) => store.postpone(row.card_id))
+    await flushPromises()
+    return { store, first, all }
+  }
+
+  it('fails what was waiting together, without sending it, after one look', async () => {
+    vi.mocked(getHealth).mockResolvedValue('offline')
+    const { first, all, store } = await fourSwipes()
+    first.reject(lost)
+    await Promise.all(all)
+    expect(moveToTomorrow).toHaveBeenCalledTimes(1)
+    expect(getHealth).toHaveBeenCalledTimes(1)
+    expect(shown(store)).toEqual(['a', 'b', 'c', 'd'])
+    expect(
+      failed()
+        .slice(1)
+        .map((failure) => failure.message),
+    ).toEqual(
+      ['Order boxes', 'Order boxes', 'Order boxes'].map(
+        (title) =>
+          `“${title}” was not moved to tomorrow. The server is not answering, so this was not sent.`,
+      ),
+    )
+  })
+
+  it('sends what was waiting to a server that still answers, however slowly', async () => {
+    const { first, all } = await fourSwipes()
+    first.reject(lost)
+    await Promise.all(all)
+    expect(moveToTomorrow).toHaveBeenCalledTimes(4)
+    expect(failed()).toHaveLength(1)
+  })
+
+  it('sends what is done after the failure as usual', async () => {
+    vi.mocked(getHealth).mockResolvedValue('offline')
+    const { store, first, all } = await fourSwipes()
+    first.reject(lost)
+    await Promise.all(all)
+    await store.postpone('a')
+    expect(moveToTomorrow).toHaveBeenCalledTimes(2)
+  })
+
+  it('says nothing about an Undo of something that was never sent', async () => {
+    vi.mocked(getHealth).mockResolvedValue('offline')
+    const { store, first, all } = await fourSwipes()
+    store.undo()
+    first.reject(lost)
+    await Promise.all(all)
+    await flushPromises()
+    expect(failed()).toHaveLength(4)
+  })
+})
+
+describe('an Undo whose first try landed', () => {
+  const back = cardRow({ version: 3, due_at: DUE })
+
+  async function undone(card: Record<string, unknown>, error: ApiError) {
+    db.tables.cards = [cardRow({ due_at: DUE })]
+    db.tables.today_items = [pinRow(DAY, 5)]
+    vi.mocked(moveToTomorrow).mockResolvedValue(answer(2, { due_at: DUE_NEXT }))
+    const store = await loaded(a({ due_at: DUE }))
+    await store.postpone('a')
+    vi.mocked(updateCard).mockImplementation(() => {
+      db.tables.cards = [card]
+      return Promise.reject(error)
+    })
+    sent = []
+    store.undo()
+    await flushPromises()
+    return store
+  }
+
+  it.each([
+    ['refused', conflict],
+    ['unanswered', lost],
+  ])('goes on to the pins when the second try is %s', async (_, error) => {
+    await undone(back, error)
+    expect(sent.map((call) => call[0])).toEqual(['unpin', 'pin'])
+    expect(failed()).toEqual([])
+  })
+
+  it('is refused when the card does not read as wanted', async () => {
+    await undone(cardRow({ version: 3, due_at: '2026-12-30T21:00:00+00:00' }), conflict)
+    expect(sent).toEqual([])
+    expect(failed()[0]?.message).toContain('was changed somewhere else')
+  })
+
+  it('does not take on a version with somebody else’s later change in it', async () => {
+    const store = await undone(cardRow({ version: 7, due_at: DUE }), conflict)
+    vi.mocked(moveToTomorrow).mockClear()
+    await store.postpone('a')
+    expect(moveToTomorrow).toHaveBeenCalledWith(DAY, 'a', 3)
+  })
+
+  it('takes a done card as moved back only when it is in its old column', async () => {
+    const store = await loaded(a())
+    await store.finish('a')
+    db.tables.cards = [cardRow({ column_id: 'elsewhere', version: 3 })]
+    vi.mocked(updateCard).mockRejectedValue(conflict)
+    sent = []
+    store.undo()
+    await flushPromises()
+    expect(sent).toEqual([])
+    expect(failed()).toHaveLength(1)
   })
 })

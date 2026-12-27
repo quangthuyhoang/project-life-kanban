@@ -416,8 +416,14 @@ export function unpinToday(day: string, cardId: string): Promise<void> {
   return apiFetch(todayPath(day, cardId), { method: 'DELETE' }, () => undefined)
 }
 
-export function finishToday(day: string, cardId: string, version: number): Promise<TodayCard> {
-  const init = { method: 'POST', body: JSON.stringify({ version }) }
+/** `rank` places the pin that "done" makes or checks off; without one the server picks. */
+export function finishToday(
+  day: string,
+  cardId: string,
+  version: number,
+  rank: number | null = null,
+): Promise<TodayCard> {
+  const init = { method: 'POST', body: JSON.stringify({ version, ...(rank !== null && { rank }) }) }
   return apiFetch(`${todayPath(day, cardId)}/done`, init, parseTodayCard)
 }
 

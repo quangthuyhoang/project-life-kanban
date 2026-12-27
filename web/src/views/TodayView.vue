@@ -7,7 +7,6 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
-  shallowRef,
   useId,
   useTemplateRef,
   watch,
@@ -20,13 +19,16 @@ import TodayCardSheet from '@/components/TodayCardSheet.vue'
 import TodayItem from '@/components/TodayItem.vue'
 import TodayProgress from '@/components/TodayProgress.vue'
 import UndoToast from '@/components/UndoToast.vue'
+import { useFrozenWhilePressed } from '@/composables/useFrozenWhilePressed'
 import { useNow } from '@/composables/useNow'
 import { usePausedReason } from '@/composables/usePausedReason'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { dayKey, formatDay } from '@/lib/dates'
+import { DRAG_OPTIONS } from '@/lib/dragOptions'
 import { isDone, type Rows } from '@/lib/todayList'
 import { useMeStore } from '@/stores/me'
+import { useFailuresStore } from '@/stores/failures'
 import { useTodayStore } from '@/stores/today'
 
 /** How long a finger rests on a row before it is picked up. */
@@ -34,6 +36,7 @@ const LONG_PRESS_MS = 350
 
 const me = useMeStore()
 const today = useTodayStore()
+const failures = useFailuresStore()
 const { state, items, savingIds, notice, progress } = storeToRefs(today)
 const pausedReason = usePausedReason()
 const timezone = useTimezone()
@@ -46,11 +49,15 @@ const toast = useTemplateRef<InstanceType<typeof UndoToast>>('toast')
 const container = useTemplateRef<HTMLElement>('container')
 const openMenu = ref<string | null>(null)
 const announcement = ref('')
-// The list as it was picked up: a refresh must not move rows under the finger.
-const frozen = shallowRef<Rows | null>(null)
 const liftedId = ref<string | null>(null)
+// Only a drag that really started may say the order changed.
+let isDragged = false
+let pointerType = ''
 
-const rows = computed(() => frozen.value ?? items.value)
+// Under a finger or mouse button the list stays as it was: the drag library compares a row's place
+// at the press with its place at the release, and a swipe acts on the row it started on.
+const frozen = useFrozenWhilePressed(() => items.value)
+const rows = frozen.shown
 const doneCount = computed(() => items.value.filter(isDone).length)
 const todayKey = computed(() => dayKey(now.value, timezone.value))
 const heading = computed(() => formatDay(now.value, timezone.value))
@@ -69,9 +76,13 @@ onMounted(() => {
   reload()
   // Only the profile's timezone depends on this; the list never waits for it.
   me.load().catch(() => undefined)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
-// An old Undo must not be waiting when the screen is opened again.
-onBeforeUnmount(() => today.dismissNotice())
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  // An old Undo must not be waiting when the screen is opened again.
+  today.dismissNotice()
+})
 
 useRefreshOnResume(refresh)
 // An app left in the foreground past midnight gets no visibility event.
@@ -101,6 +112,18 @@ async function act(
   cardId: string,
   isFromKeyboard: boolean,
 ): Promise<void> {
+  // The row under the finger may have left the list during the swipe.
+  const gone = items.value.some((row) => row.card_id === cardId)
+    ? undefined
+    : rows.value.find((row) => row.card_id === cardId)
+  if (gone) {
+    failures.report({
+      kind: 'card',
+      projectId: gone.project_id,
+      cardId,
+      message: `“${gone.title}” left the list while you were swiping it, so nothing was done.`,
+    })
+  }
   const sending = today[action](cardId)
   if (isFromKeyboard) await keepFocus(cardId)
   await sending
@@ -140,29 +163,48 @@ async function moveBy(cardId: string, step: -1 | 1): Promise<void> {
 }
 
 function onSorted(sorted: Rows): void {
+  if (!isDragged) return
   const order = sorted.map((row) => row.card_id)
   const before = rows.value.map((row) => row.card_id)
   const moved = liftedId.value
-  frozen.value = null
+  frozen.release()
   if (order.every((id, index) => id === before[index])) return
   if (moved !== null) announce(moved, order)
   today.arrange(order).catch(() => undefined)
 }
 
+function onPointerDown(event: PointerEvent): void {
+  pointerType = event.pointerType
+  if (event.target instanceof Element && event.target.closest('ol')) frozen.press()
+}
+
+function onVisibilityChange(): void {
+  if (document.hidden) frozen.release()
+}
+
 function onChoose(event: { readonly item: HTMLElement }): void {
-  frozen.value = items.value
+  isDragged = false
   liftedId.value = event.item.dataset.cardId ?? null
 }
 
+function onStart(): void {
+  isDragged = true
+}
+
 function onUnchoose(): void {
-  frozen.value = null
   // After the update that a drop sends, which still needs to know what was lifted.
   setTimeout(() => (liftedId.value = null))
 }
 
-/** A mouse drags by the handle only, so that clicking and selecting stay as they were. */
-function isMouseOffHandle(event: Event): boolean {
-  if (!('pointerType' in event) || event.pointerType !== 'mouse') return false
+/**
+ * What the drag library must leave alone. A mouse drags by the handle only, so that clicking and
+ * selecting stay as they were. Without pointer events (iOS) the library also takes the `mousedown`
+ * that follows a tap for a press, which would swallow the tap's click.
+ */
+function isRefused(event: Event): boolean {
+  const pointer = 'pointerType' in event ? event.pointerType : pointerType
+  if (event.type === 'mousedown' && pointer === 'touch') return true
+  if (pointer !== 'mouse') return false
   return !(event.target instanceof Element && event.target.closest('[data-handle]'))
 }
 </script>
@@ -190,7 +232,7 @@ function isMouseOffHandle(event: Event): boolean {
     />
     <p role="status" class="sr-only">{{ announcement }}</p>
 
-    <div class="mt-4">
+    <div class="mt-4" @pointerdown.capture="onPointerDown">
       <p v-if="state.status === 'loading'" role="status">Loading today…</p>
       <div
         v-else-if="state.status === 'error'"
@@ -206,7 +248,7 @@ function isMouseOffHandle(event: Event): boolean {
           Retry
         </button>
       </div>
-      <p v-else-if="items.length === 0">
+      <p v-else-if="rows.length === 0">
         Nothing for today. Cards you pin or that are due will show up here.
       </p>
       <!-- role="list": Safari drops list semantics once the markers are styled away. -->
@@ -216,17 +258,14 @@ function isMouseOffHandle(event: Event): boolean {
         role="list"
         class="flex flex-col gap-2"
         :model-value="[...rows]"
+        v-bind="DRAG_OPTIONS"
         :delay="LONG_PRESS_MS"
-        :delay-on-touch-only="true"
-        :touch-start-threshold="6"
-        :force-fallback="true"
-        :animation="0"
-        ghost-class="opacity-30"
-        :filter="isMouseOffHandle"
+        :filter="isRefused"
         :prevent-on-filter="false"
         :disabled="pausedReason !== null"
         @update:model-value="onSorted"
         @choose="onChoose"
+        @start="onStart"
         @unchoose="onUnchoose"
       >
         <TodayItem

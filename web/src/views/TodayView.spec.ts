@@ -20,9 +20,18 @@ vi.mock('@/api/client', async (original) => ({
   unpinToday: vi.fn(),
   finishToday: vi.fn(),
   moveToTomorrow: vi.fn(),
+  updateCard: vi.fn(),
+  getHealth: vi.fn(),
 }))
 
-import { ApiError, finishToday, moveToTomorrow, pinToday, unpinToday } from '@/api/client'
+import {
+  ApiError,
+  finishToday,
+  moveToTomorrow,
+  pinToday,
+  unpinToday,
+  updateCard,
+} from '@/api/client'
 import {
   CARD_ID,
   makeColumn,
@@ -38,6 +47,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useFailuresStore } from '@/stores/failures'
 import { NOW_INTERVAL_MS } from '@/composables/useNow'
 import { useServerStatusStore } from '@/stores/serverStatus'
+import { useTodayStore } from '@/stores/today'
 
 // 12:00 on Saturday December 26 in Chicago.
 const NOON = new Date('2026-12-26T18:00:00Z')
@@ -334,7 +344,9 @@ describe('TodayView reordering', () => {
     const view = await mountView(...three)
     const list = view.getComponent(VueDraggable)
     const item = view.get('[data-card-id="c"]').element
+    item.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }))
     list.vm.$emit('choose', { item })
+    list.vm.$emit('start', { item })
     serves(candidate({ card_id: 'z', title: 'Arrived meanwhile' }), ...three)
     comeToForeground()
     await flushPromises()
@@ -346,6 +358,17 @@ describe('TodayView reordering', () => {
     expect(titles(view).indexOf('Charlie')).toBeLessThan(titles(view).indexOf('Alpha'))
     expect(announced(view)).toContain('“Charlie” moved to position 1 of 3.')
     expect(pinToday).toHaveBeenCalledWith({ card_id: 'c', day: '2026-12-26', rank: 1000 })
+  })
+
+  it('saves nothing for an update from the library when no drag started', async () => {
+    const view = await mountView(...three)
+    const list = view.getComponent(VueDraggable)
+    const item = view.get('[data-card-id="c"]').element
+    list.vm.$emit('choose', { item })
+    list.vm.$emit('unchoose', { item })
+    list.vm.$emit('update:modelValue', [three[2], three[0], three[1]])
+    await flushPromises()
+    expect(pinToday).not.toHaveBeenCalled()
   })
 
   it('picks up by long press on touch, and only by the handle with a mouse', async () => {
@@ -366,6 +389,127 @@ describe('TodayView reordering', () => {
     useServerStatusStore().report('offline')
     await flushPromises()
     expect(view.getComponent(VueDraggable).vm.$props.disabled).toBe(true)
+  })
+})
+
+describe('TodayView under a finger', () => {
+  const later = () => new Promise((resolve) => setTimeout(resolve))
+  const reordered = [three[2]!, three[0]!, three[1]!]
+
+  /** What a browser sends when a finger lands, so that the real drag library sees it. */
+  function touchDown(target: Element, fingers = 1): void {
+    const down = new PointerEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      pointerType: 'touch',
+      isPrimary: true,
+      button: 0,
+    })
+    target.dispatchEvent(down)
+    target.dispatchEvent(touchEvent('touchstart', fingers))
+  }
+
+  function touchEvent(type: string, fingers: number): TouchEvent {
+    const event = new TouchEvent(type, { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'touches', { value: { length: fingers } })
+    return event
+  }
+
+  async function lift(target: Element, type = 'touchend', fingersLeft = 0): Promise<void> {
+    target.dispatchEvent(touchEvent(type, fingersLeft))
+    await later()
+    await flushPromises()
+  }
+
+  async function refreshWith(...items: TodayCandidate[]): Promise<void> {
+    serves(...items)
+    comeToForeground()
+    await flushPromises()
+  }
+
+  async function touching(cardId = 'b') {
+    const view = await mountView(...three)
+    const target = view.get(`[data-card-id="${cardId}"] [data-title]`).element
+    touchDown(target)
+    return { view, target }
+  }
+
+  beforeEach(() => {
+    vi.mocked(pinToday).mockReturnValue(new Promise(() => undefined))
+  })
+
+  it('holds the list still and saves no order nobody made', async () => {
+    const { view, target } = await touching()
+    await refreshWith(...reordered)
+    expect(titles(view)).toEqual(['Alpha', 'Bravo', 'Charlie'])
+
+    await lift(target)
+    expect(titles(view)).toEqual(['Charlie', 'Alpha', 'Bravo'])
+    expect(pinToday).not.toHaveBeenCalled()
+    expect(useTodayStore().items.map((row) => row.title)).toEqual(['Charlie', 'Alpha', 'Bravo'])
+  })
+
+  it('keeps a row that has left the list until the finger is up', async () => {
+    const { view, target } = await touching()
+    await refreshWith()
+    expect(titles(view)).toEqual(['Alpha', 'Bravo', 'Charlie'])
+    await lift(target)
+    expect(view.text()).toContain('Nothing for today')
+  })
+
+  it('lets go when the touch is cancelled', async () => {
+    const { view, target } = await touching()
+    await refreshWith(...reordered)
+    await lift(target, 'touchcancel')
+    expect(titles(view)).toEqual(['Charlie', 'Alpha', 'Bravo'])
+  })
+
+  it('holds on while another finger is down', async () => {
+    const { view, target } = await touching()
+    await refreshWith(...reordered)
+    await lift(target, 'touchend', 1)
+    expect(titles(view)).toEqual(['Alpha', 'Bravo', 'Charlie'])
+    await lift(target)
+    expect(titles(view)).toEqual(['Charlie', 'Alpha', 'Bravo'])
+  })
+
+  it('holds on when the browser cancels the pointer to scroll', async () => {
+    const { view, target } = await touching()
+    await refreshWith(...reordered)
+    target.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }))
+    await later()
+    await flushPromises()
+    expect(titles(view)).toEqual(['Alpha', 'Bravo', 'Charlie'])
+    await lift(target)
+  })
+
+  it('lets go when the app is put away', async () => {
+    const { view } = await touching()
+    await refreshWith(...reordered)
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(titles(view)).toEqual(['Charlie', 'Alpha', 'Bravo'])
+  })
+
+  it('takes a tap on a browser without pointer events, whose mousedown follows it', async () => {
+    const view = await mountView(...three)
+    const target = view.get('[data-card-id="b"] [data-title]').element
+    touchDown(target)
+    await lift(target)
+    const filter: unknown = view.getComponent(VueDraggable).vm.$props.filter
+    if (typeof filter !== 'function') throw new Error('no filter')
+    expect(filter(new MouseEvent('mousedown'))).toBe(true)
+  })
+
+  it('says so when the card being swiped has left the list', async () => {
+    const view = await mountView(...three)
+    touchDown(view.get('[data-card-id="b"] [data-title]').element)
+    await refreshWith(three[0]!, three[2]!)
+    press(view, '[data-card-id="b"] [data-tomorrow-button]')
+    await flushPromises()
+    expect(moveToTomorrow).not.toHaveBeenCalled()
+    expect(useFailuresStore().list[0]?.message).toContain('“Bravo” left the list')
   })
 })
 
@@ -514,6 +658,25 @@ describe('TodayView card sheet', () => {
     const view = await visit(`/today?card=${CARD_ID}`)
     await flushPromises()
     expect(dialog(view).text()).toContain('This card doesn’t exist')
+  })
+
+  it('sends "done" on the version a save with a lost answer made', async () => {
+    vi.mocked(finishToday).mockReturnValue(new Promise(() => undefined))
+    const view = await mountView(card)
+    press(view, '[data-open]')
+    await flushPromises()
+    await dialog(view).find('input').setValue('Changed')
+    vi.mocked(updateCard).mockImplementation(() => {
+      db.tables.cards = [{ ...makeFullCard(), title: 'Changed', version: 2 }]
+      return Promise.reject(new ApiError(0, 'Timed out'))
+    })
+    await dialog(view).find('form').trigger('submit')
+    await flushPromises()
+    router.back()
+    await flushPromises()
+    press(view, '[data-done-button]')
+    await flushPromises()
+    expect(finishToday).toHaveBeenCalledWith('2026-12-26', CARD_ID, 2, 1000)
   })
 
   it('asks before Back would lose what was typed', async () => {

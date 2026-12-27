@@ -68,4 +68,21 @@ describe('planRanks', () => {
     expect(Math.min(...writes.map((write) => write.rank))).toBeGreaterThan(1000 + 2e-6)
     expect(serverOrder(rows, writes)).toEqual(['a', 'c', 'b'])
   })
+
+  it('never writes a card onto a rank another still holds at that moment', () => {
+    // 'c' moves to the end; 'a' would take its 500 before it has left, and the server renumber.
+    const rows: Ranked[] = [
+      { card_id: 'c', rank: 500 },
+      { card_id: 'e', rank: 1500 },
+      { card_id: 'a', rank: null },
+      { card_id: 'b', rank: null },
+      { card_id: 'd', rank: null },
+    ]
+    const held = new Map(rows.map((row) => [row.card_id, row.rank]))
+    for (const { cardId, rank } of planRanks(rows, ['a', 'b', 'd', 'e', 'c'])) {
+      held.delete(cardId)
+      expect([...held.values()]).not.toContain(rank)
+      held.set(cardId, rank)
+    }
+  })
 })

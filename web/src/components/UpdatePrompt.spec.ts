@@ -47,6 +47,20 @@ describe('UpdatePrompt', () => {
     expect(sw.updateServiceWorker).not.toHaveBeenCalled()
   })
 
+  it('claims room at the foot of the screen only while it shows', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(62)
+    const space = () => document.documentElement.style.getPropertyValue('--update-prompt-space')
+    const wrapper = mount(UpdatePrompt, PROPS)
+    expect(space()).toBe('')
+    needRefresh.value = true
+    await nextTick()
+    await nextTick()
+    expect(space()).toBe('70px')
+    await wrapper.get('button[aria-label="Dismiss"]').trigger('click')
+    await nextTick()
+    expect(space()).toBe('')
+  })
+
   it('tells the user when the app is ready to work offline, without a reload button', () => {
     offlineReady.value = true
     const wrapper = mount(UpdatePrompt, PROPS)
