@@ -23,12 +23,16 @@ import { roleAllows } from '@/lib/permissions'
 import { useAuthStore } from '@/stores/auth'
 import { useBoardStore } from '@/stores/board'
 import { useMeStore } from '@/stores/me'
+import { useProjectAdminStore } from '@/stores/projectAdmin'
+import BoardSettings from '@/views/BoardSettings.vue'
 
 const props = defineProps<{ projectId: string }>()
 
 const me = useMeStore()
 const board = useBoardStore()
 const { state, cardsByColumn } = storeToRefs(board)
+// The project and columns as shown: with the owner's changes still on their way.
+const { project, columns } = storeToRefs(useProjectAdminStore())
 const pausedReason = usePausedReason()
 const timezone = useTimezone()
 const now = useNow()
@@ -41,8 +45,13 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const pausedNoticeId = useId()
-const columns = computed(() => (state.value.status === 'ready' ? state.value.columns : []))
 const role = computed(() => (state.value.status === 'ready' ? state.value.role : null))
+// An archived project is read-only, and says so the way paused changes do.
+const blockedReason = computed(
+  () =>
+    pausedReason.value ??
+    (project.value && project.value.archived_at !== null ? 'this project is archived' : null),
+)
 
 const cardId = computed(() => {
   const { card } = route.query
@@ -155,17 +164,22 @@ onMounted(() => {
     <span aria-hidden="true">←</span> Projects
   </RouterLink>
 
-  <h1 v-if="state.status === 'ready'" class="flex items-center gap-2 text-2xl font-semibold">
+  <h1
+    v-if="state.status === 'ready' && project"
+    class="flex items-center gap-2 text-2xl font-semibold"
+  >
     <span
       aria-hidden="true"
       class="size-3 shrink-0 rounded-full"
-      :style="{ backgroundColor: state.project.color }"
+      :style="{ backgroundColor: project.color }"
     ></span>
-    <span class="min-w-0 wrap-anywhere">{{ state.project.name }}</span>
+    <span v-if="project.icon" aria-hidden="true" class="shrink-0">{{ project.icon }}</span>
+    <span class="min-w-0 wrap-anywhere">{{ project.name }}</span>
   </h1>
   <h1 v-else-if="state.status === 'not-found'" class="text-2xl font-semibold">Board not found</h1>
   <h1 v-else class="text-2xl font-semibold">Board</h1>
   <PausedNotice :id="pausedNoticeId" :reason="pausedReason" />
+  <BoardSettings :project-id="projectId" :paused-notice-id="pausedNoticeId" />
   <div v-if="boardProblem" role="alert" class="mt-2 flex items-start justify-between gap-2">
     <p class="min-w-0 wrap-anywhere">{{ boardProblem }}</p>
     <button type="button" class="min-h-11 shrink-0 underline" @click="boardProblem = ''">
@@ -193,12 +207,12 @@ onMounted(() => {
     <p v-else-if="state.status === 'not-found'">
       It may have been removed, or you may not have access to it.
     </p>
-    <p v-else-if="state.columns.length === 0">No columns yet.</p>
+    <p v-else-if="columns.length === 0">No columns yet.</p>
     <template v-else>
       <nav aria-label="Columns" class="shrink-0 md:hidden">
         <div ref="tabs" class="relative flex gap-1 overflow-x-auto">
           <button
-            v-for="(column, index) in state.columns"
+            v-for="(column, index) in columns"
             :key="column.id"
             type="button"
             class="min-h-11 min-w-11 shrink-0 border-b-2 px-3 text-sm focus-visible:outline-2 focus-visible:-outline-offset-2"
@@ -224,14 +238,14 @@ onMounted(() => {
         @keydown="onUserScroll"
       >
         <KanbanColumn
-          v-for="column in state.columns"
+          v-for="column in columns"
           :key="column.id"
           :column="column"
           :cards="cardsByColumn.get(column.id) ?? []"
           :timezone="timezone"
           :now="now"
           :can-add="roleAllows(role, 'create_card')"
-          :paused-notice-id="pausedReason ? pausedNoticeId : null"
+          :paused-notice-id="blockedReason ? pausedNoticeId : null"
           @open="openCard"
           @add="addingColumnId = $event"
         />
@@ -248,7 +262,7 @@ onMounted(() => {
     :columns="columns"
     :column-id="openColumnId"
     :role="role"
-    :paused-reason="pausedReason"
+    :paused-reason="blockedReason"
     :problem="problem"
     :notice="notice"
     :is-saving="isSaving"

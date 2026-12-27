@@ -17,7 +17,10 @@ import { isUuid } from '@/lib/uuid'
 import { useAuthStore } from '@/stores/auth'
 import type { Card, CardChanges, MemberRole, Tables } from '@/api/types'
 
-export type BoardProject = Pick<Tables<'projects'>, 'id' | 'name' | 'color'>
+export type BoardProject = Pick<
+  Tables<'projects'>,
+  'id' | 'name' | 'color' | 'icon' | 'archived_at' | 'is_private_inbox'
+>
 
 export type BoardColumn = Pick<Tables<'board_columns'>, 'id' | 'name' | 'category' | 'position'>
 
@@ -106,7 +109,11 @@ function toBoardCard(card: Card): BoardCard {
 /** Null when there is no such project, or RLS hides it: the two look the same. */
 async function fetchBoard(projectId: string, userId: string | null): Promise<Board | null> {
   const [project, membership, columns, cards] = await Promise.all([
-    supabase.from('projects').select('id, name, color').eq('id', projectId).maybeSingle(),
+    supabase
+      .from('projects')
+      .select('id, name, color, icon, archived_at, is_private_inbox')
+      .eq('id', projectId)
+      .maybeSingle(),
     userId === null
       ? null
       : supabase
@@ -143,7 +150,10 @@ async function fetchBoard(projectId: string, userId: string | null): Promise<Boa
   return { project: project.data, role: membership?.data?.role ?? null, columns, cards }
 }
 
-function byPosition(a: BoardCard, b: BoardCard): number {
+export function byPosition(
+  a: Pick<BoardCard, 'id' | 'position'>,
+  b: Pick<BoardCard, 'id' | 'position'>,
+): number {
   if (a.position !== b.position) return a.position - b.position
   return a.id < b.id ? -1 : 1
 }
@@ -160,6 +170,9 @@ export const useBoardStore = defineStore('board', () => {
   // Orders server answers against loads: a load must not undo one that arrived after it started.
   let sequence = 0
   const answered = new Map<string, { seq: number; projectId: string; card: BoardCard }>()
+  // The same for the project and column writes (stores/projectAdmin.ts), which have no versions.
+  const answeredProjects = new Map<string, { seq: number; project: BoardProject }>()
+  const answeredColumns = new Map<string, { seq: number; projectId: string; column: BoardColumn }>()
   // Per card: the version each of our own writes started from, and the one it produced.
   const ownVersions = new Map<string, Map<number, number>>()
   // One write at a time per card (and per column for new cards), in the order they were made.
@@ -206,6 +219,46 @@ export const useBoardStore = defineStore('board', () => {
     return [...merged.values()]
   }
 
+  function withColumn(columns: readonly BoardColumn[], next: BoardColumn): BoardColumn[] {
+    return [...columns.filter((column) => column.id !== next.id), next].sort(byPosition)
+  }
+
+  /** A loaded board's project and columns, keeping writes answered while it was being read. */
+  function withSettings(loaded: Board, since: number): Board {
+    const answer = answeredProjects.get(loaded.project.id)
+    let { columns } = loaded
+    for (const { seq, projectId, column } of answeredColumns.values()) {
+      if (seq > since && projectId === loaded.project.id) columns = withColumn(columns, column)
+    }
+    return {
+      ...loaded,
+      project: answer && answer.seq > since ? answer.project : loaded.project,
+      columns,
+    }
+  }
+
+  /** Takes in the project as the server returned it from a write. */
+  function acceptProject(project: BoardProject): void {
+    const { id, name, color, icon, archived_at, is_private_inbox } = project
+    const next = { id, name, color, icon, archived_at, is_private_inbox }
+    answeredProjects.set(id, { seq: ++sequence, project: next })
+    const board = state.value
+    if (board.status === 'ready' && board.project.id === id) {
+      state.value = { ...board, project: next }
+    }
+  }
+
+  /** Takes in a column as the server returned it from a write. */
+  function acceptColumn(column: BoardColumn & { readonly project_id: string }): void {
+    const { id, name, category, position, project_id: projectId } = column
+    const next = { id, name, category, position }
+    answeredColumns.set(id, { seq: ++sequence, projectId, column: next })
+    const board = state.value
+    if (board.status === 'ready' && board.project.id === projectId) {
+      state.value = { ...board, columns: withColumn(board.columns, next) }
+    }
+  }
+
   /** Takes in a full card the server returned; never replaces a newer version with an older. */
   function accept(card: Card): void {
     const next = toBoardCard(card)
@@ -248,7 +301,11 @@ export const useBoardStore = defineStore('board', () => {
       if (request !== latestRequest) return
       shownId = id
       state.value = board
-        ? { status: 'ready', ...board, cards: withAnswers(board.cards, id, since) }
+        ? {
+            status: 'ready',
+            ...withSettings(board, since),
+            cards: withAnswers(board.cards, id, since),
+          }
         : { status: 'not-found' }
     } catch {
       // A failed refresh keeps what is on screen (offline read-only).
@@ -325,9 +382,9 @@ export const useBoardStore = defineStore('board', () => {
     const message = describeWriteError(error)
     const code = apiErrorCode(error)
     const isStale = code === 'version_conflict' || code === 'forbidden' || code === 'not_found'
-    // The role may be what changed, so read the board again too.
+    // The role or the archived state may be what changed, so read the board again too.
     const board = state.value
-    if (code === 'forbidden' && board.status === 'ready') {
+    if ((code === 'forbidden' || code === 'project_archived') && board.status === 'ready') {
       refresh(board.project.id).catch(() => undefined)
     }
     if (cardId === null || !isStale) return { status: 'failed', message }
@@ -480,6 +537,9 @@ export const useBoardStore = defineStore('board', () => {
     findCard,
     load,
     retry,
+    refresh,
+    acceptProject,
+    acceptColumn,
     readCard,
     readMembers,
     createCard,

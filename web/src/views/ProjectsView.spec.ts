@@ -1,5 +1,5 @@
 // Tests for ProjectsView: Supabase list under all four states, independent of /api/me.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount as mountComponent, RouterLinkStub } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
@@ -17,9 +17,23 @@ vi.mock('@/lib/supabase', () => {
     query.result().then(resolve, reject)
   return { supabase: { auth, from: () => chain } }
 })
-const getMe = vi.hoisted(() => vi.fn())
+const { getMe, createProject, updateProject, push } = vi.hoisted(() => ({
+  getMe: vi.fn(),
+  createProject: vi.fn(),
+  updateProject: vi.fn(),
+  push: vi.fn(),
+}))
+vi.mock('vue-router', async (original) => ({
+  ...(await original<typeof import('vue-router')>()),
+  useRouter: () => ({ push }),
+}))
 vi.mock('@/api/client', () => ({
   getMe,
+  createProject,
+  updateProject,
+  apiErrorCode: () => null,
+  describeWriteError: () => 'Something went wrong. Your change was not saved.',
+  UserChangedError: class UserChangedError extends Error {},
   ApiError: class ApiError extends Error {
     readonly status: number
     constructor(status: number, message: string) {
@@ -40,6 +54,8 @@ const INBOX = {
   icon: null,
   kind: 'inbox',
   is_private_inbox: true,
+  archived_at: null,
+  project_members: [],
 }
 
 function mount(component: typeof ProjectsView): ReturnType<typeof mountComponent> {
@@ -51,6 +67,15 @@ async function mountView(): Promise<ReturnType<typeof mount>> {
   await flushPromises()
   return wrapper
 }
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+    this.setAttribute('open', '')
+  }
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+    this.removeAttribute('open')
+  }
+})
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -109,7 +134,7 @@ describe('ProjectsView', () => {
     query.result.mockResolvedValueOnce({ data: null, error: { message: 'boom' } })
     const wrapper = await mountView()
     expect(wrapper.get('[role="alert"]').text()).toContain('Could not load your projects')
-    await wrapper.get('button').trigger('click')
+    await wrapper.get('[role="alert"] button').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('Life Inbox')
   })
@@ -133,5 +158,150 @@ describe('ProjectsView', () => {
     useServerStatusStore().setSessionRejected(true)
     await flushPromises()
     expect(wrapper.text()).toContain("Changes paused: the server couldn't verify your sign-in")
+  })
+})
+
+describe('ProjectsView archived projects and new ones', () => {
+  const OLD = {
+    ...INBOX,
+    id: 'p2',
+    name: 'Old shed',
+    is_private_inbox: false,
+    archived_at: '2026-12-01T00:00:00Z',
+  }
+  const member = (role: string) => [{ user_id: 'u1', role }]
+
+  beforeEach(() => {
+    Object.assign(useAuthStore(), { session: { user: { id: 'u1', email: 'a@b.co' } } })
+  })
+
+  it('lists archived projects apart, collapsed, with Restore for owners only', async () => {
+    query.result.mockResolvedValue({
+      data: [
+        INBOX,
+        { ...OLD, project_members: member('owner') },
+        { ...OLD, id: 'p3', name: 'Theirs', project_members: member('editor') },
+      ],
+      error: null,
+    })
+    const wrapper = await mountView()
+    const details = wrapper.get('details')
+    expect(details.attributes('open')).toBeUndefined()
+    expect(details.get('summary').text()).toBe('Archived (2)')
+    expect(details.findAll('li')).toHaveLength(2)
+    expect(details.findAll('button').map((b) => b.attributes('aria-label'))).toEqual([
+      'Restore Old shed',
+    ])
+  })
+
+  it('turns New project and Restore off while the server is down, with the reason', async () => {
+    query.result.mockResolvedValue({
+      data: [{ ...OLD, project_members: member('owner') }],
+      error: null,
+    })
+    const wrapper = await mountView()
+    useServerStatusStore().report('offline')
+    await flushPromises()
+    for (const button of wrapper.findAll('button:not(dialog button)')) {
+      expect(button.attributes('disabled')).toBeDefined()
+      const reason = wrapper.get(`[id="${button.attributes('aria-describedby')}"]`)
+      expect(reason.text()).toContain('unreachable')
+    }
+  })
+
+  it('restores, and says why next to the project when that fails', async () => {
+    query.result.mockResolvedValue({
+      data: [{ ...OLD, project_members: member('owner') }],
+      error: null,
+    })
+    updateProject.mockRejectedValueOnce(new Error('boom'))
+    const wrapper = await mountView()
+    await wrapper.get('[aria-label="Restore Old shed"]').trigger('click')
+    await flushPromises()
+    expect(updateProject).toHaveBeenCalledWith('p2', { archived: false })
+    expect(wrapper.get('details [role="alert"]').text()).toBe(
+      'Something went wrong. Your change was not saved.',
+    )
+  })
+
+  it('sends one restore however fast the button is pressed', async () => {
+    query.result.mockResolvedValue({
+      data: [{ ...OLD, project_members: member('owner') }],
+      error: null,
+    })
+    let answer: (value: unknown) => void = () => undefined
+    updateProject.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const wrapper = await mountView()
+    const button = wrapper.get('[aria-label="Restore Old shed"]')
+    const presses = [button.trigger('click'), button.trigger('click')]
+    await Promise.all(presses)
+    answer({ ...OLD, archived_at: null })
+    await flushPromises()
+    expect(updateProject).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['family', 'To do, Doing, Done'],
+    ['business', 'Backlog, To do, In progress, Pending approval, Done'],
+  ])('creates from the %s template and opens the new board', async (template, columns) => {
+    let answer: (value: unknown) => void = () => undefined
+    createProject.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const wrapper = await mountView()
+    await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('dialog').text()).toContain(columns)
+    await wrapper.get('dialog input[type="text"]').setValue(' Shed ')
+    await wrapper.get(`dialog input[value="${template}"]`).setValue()
+    await wrapper.get('dialog form').trigger('submit')
+    await wrapper.get('dialog form').trigger('submit')
+    answer({ ...INBOX, id: 'new', name: 'Shed' })
+    await flushPromises()
+    // A second create would have been waiting its turn.
+    expect(createProject).toHaveBeenCalledTimes(1)
+    expect(createProject).toHaveBeenCalledWith({
+      name: 'Shed',
+      template,
+      color: '#6366f1',
+      icon: null,
+    })
+    expect(push).toHaveBeenCalledWith({ name: 'board', params: { projectId: 'new' } })
+  })
+
+  it('keeps the form and says why when creating fails', async () => {
+    createProject.mockRejectedValue(new Error('boom'))
+    const wrapper = await mountView()
+    await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+    await wrapper.get('dialog input[type="text"]').setValue('Shed')
+    await wrapper.get('dialog form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('dialog [role="alert"]').text()).toContain('not saved')
+    expect(wrapper.get<HTMLInputElement>('dialog input[type="text"]').element.value).toBe('Shed')
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('stays put when the sheet was closed before the project was created', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    createProject.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const wrapper = await mountView()
+    await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+    await wrapper.get('dialog input[type="text"]').setValue('Shed')
+    await wrapper.get('dialog form').trigger('submit')
+    await wrapper.get('dialog [aria-label="Close"]').trigger('click')
+    answer({ ...INBOX, id: 'new' })
+    await flushPromises()
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('does not pull the user to the board after they left the screen', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    createProject.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const wrapper = await mountView()
+    await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+    await wrapper.get('dialog input[type="text"]').setValue('Shed')
+    await wrapper.get('dialog form').trigger('submit')
+    wrapper.unmount()
+    answer({ ...INBOX, id: 'new' })
+    await flushPromises()
+    expect(push).not.toHaveBeenCalled()
   })
 })

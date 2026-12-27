@@ -75,7 +75,7 @@ async function releaseHeld(): Promise<void> {
 
 /** Each user's rows, as RLS would show them. */
 function showRowsOf(user: UserName): void {
-  db.tables.projects = [{ ...makeProject({ name: `${user} house` }) }]
+  db.tables.projects = [{ ...makeProject({ name: `${user} house` }), project_members: [] }]
   db.tables.board_columns = [makeColumn()]
   db.tables.cards = [makeCard({ title: `${user} chore` })]
 }

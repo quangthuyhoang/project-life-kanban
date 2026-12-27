@@ -5,7 +5,18 @@ import { config } from '@/config'
 import { router } from '@/router'
 import { useAuthStore } from '@/stores/auth'
 import { useServerStatusStore } from '@/stores/serverStatus'
-import type { Card, CardCreate, CardUpdate, Me } from '@/api/types'
+import type {
+  Card,
+  CardCreate,
+  CardUpdate,
+  Column,
+  ColumnCreate,
+  ColumnUpdate,
+  Me,
+  Project,
+  ProjectCreate,
+  ProjectUpdate,
+} from '@/api/types'
 
 /** What the UI shows about the server: reachable, reachable but unhealthy, or unreachable. */
 export type ServerStatus = 'online' | 'degraded' | 'offline'
@@ -174,9 +185,15 @@ const ME_FIELD_CHECKS = {
   timezone: (v) => typeof v === 'string',
 } satisfies Record<keyof Me, (value: unknown) => boolean>
 
-function isMe(value: unknown): value is Me {
+type FieldChecks = Readonly<Record<string, (value: unknown) => boolean>>
+
+function passes(value: unknown, checks: FieldChecks): boolean {
   if (typeof value !== 'object' || value === null) return false
-  return Object.entries(ME_FIELD_CHECKS).every(([key, check]) => check(Reflect.get(value, key)))
+  return Object.entries(checks).every(([key, check]) => check(Reflect.get(value, key)))
+}
+
+function isMe(value: unknown): value is Me {
+  return passes(value, ME_FIELD_CHECKS)
 }
 
 /**
@@ -236,8 +253,7 @@ const CARD_FIELD_CHECKS = {
 } satisfies Record<keyof Card, (value: unknown) => boolean>
 
 function isCard(value: unknown): value is Card {
-  if (typeof value !== 'object' || value === null) return false
-  return Object.entries(CARD_FIELD_CHECKS).every(([key, check]) => check(Reflect.get(value, key)))
+  return passes(value, CARD_FIELD_CHECKS)
 }
 
 function parseCard(value: unknown): Card {
@@ -262,6 +278,68 @@ export function completeCard(cardId: string, version: number): Promise<Card> {
   return cardFetch(`/api/cards/${encodeURIComponent(cardId)}/complete`, 'POST', { version })
 }
 
+const PROJECT_FIELD_CHECKS = {
+  id: isString,
+  name: isString,
+  kind: isString,
+  color: isString,
+  icon: isNullableString,
+  is_private_inbox: (v) => typeof v === 'boolean',
+  archived_at: isNullableString,
+  created_by: isNullableString,
+  created_at: isString,
+  updated_at: isString,
+} satisfies Record<keyof Project, (value: unknown) => boolean>
+
+const COLUMN_FIELD_CHECKS = {
+  id: isString,
+  project_id: isString,
+  name: isString,
+  slug: isString,
+  category: isString,
+  position: isNumber,
+  wip_limit: (v) => v === null || isNumber(v),
+  created_at: isString,
+  updated_at: isString,
+} satisfies Record<keyof Column, (value: unknown) => boolean>
+
+function isProject(value: unknown): value is Project {
+  return passes(value, PROJECT_FIELD_CHECKS)
+}
+
+function isColumn(value: unknown): value is Column {
+  return passes(value, COLUMN_FIELD_CHECKS)
+}
+
+function parseProject(value: unknown): Project {
+  if (!isProject(value)) throw new ApiError(200, 'Unexpected response')
+  return value
+}
+
+function parseColumn(value: unknown): Column {
+  if (!isColumn(value)) throw new ApiError(200, 'Unexpected response')
+  return value
+}
+
+export function createProject(body: ProjectCreate): Promise<Project> {
+  return apiFetch('/api/projects', { method: 'POST', body: JSON.stringify(body) }, parseProject)
+}
+
+export function updateProject(projectId: string, body: ProjectUpdate): Promise<Project> {
+  const path = `/api/projects/${encodeURIComponent(projectId)}`
+  return apiFetch(path, { method: 'PATCH', body: JSON.stringify(body) }, parseProject)
+}
+
+export function createColumn(projectId: string, body: ColumnCreate): Promise<Column> {
+  const path = `/api/projects/${encodeURIComponent(projectId)}/columns`
+  return apiFetch(path, { method: 'POST', body: JSON.stringify(body) }, parseColumn)
+}
+
+export function updateColumn(columnId: string, body: ColumnUpdate): Promise<Column> {
+  const path = `/api/columns/${encodeURIComponent(columnId)}`
+  return apiFetch(path, { method: 'PATCH', body: JSON.stringify(body) }, parseColumn)
+}
+
 /** The `code` of a domain error (`version_conflict`, `forbidden`...), or null. */
 export function apiErrorCode(error: unknown): string | null {
   if (!(error instanceof ApiError)) return null
@@ -279,6 +357,7 @@ const WRITE_ERRORS: Readonly<Record<string, string>> = {
   invalid_assignee: 'That person is no longer a member of this project.',
   no_columns: 'This project has no columns to add a card to.',
   no_done_column: 'This project has no Done column.',
+  project_archived: 'This project is archived, so nothing was saved.',
 }
 
 /** A sentence for the user about a failed card write. */

@@ -6,7 +6,15 @@ export const PROJECT_ID = '11111111-1111-4111-8111-111111111111'
 export const OTHER_PROJECT_ID = '22222222-2222-4222-8222-222222222222'
 
 export function makeProject(overrides: Partial<BoardProject> = {}): BoardProject {
-  return { id: PROJECT_ID, name: 'House', color: '#6366f1', ...overrides }
+  return {
+    id: PROJECT_ID,
+    name: 'House',
+    color: '#6366f1',
+    icon: null,
+    archived_at: null,
+    is_private_inbox: false,
+    ...overrides,
+  }
 }
 
 export function makeColumn(

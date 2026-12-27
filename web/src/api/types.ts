@@ -11,6 +11,14 @@ export type CardUpdate = components['schemas']['CardUpdate']
 /** The fields of an edit or move; the version travels separately. */
 export type CardChanges = Omit<CardUpdate, 'version'>
 
+export type Project = components['schemas']['ProjectOut']
+export type ProjectCreate = components['schemas']['ProjectCreate']
+export type ProjectUpdate = components['schemas']['ProjectUpdate']
+export type ProjectTemplate = components['schemas']['ProjectTemplate']
+export type Column = components['schemas']['ColumnOut']
+export type ColumnCreate = components['schemas']['ColumnCreate']
+export type ColumnUpdate = components['schemas']['ColumnUpdate']
+
 export type MemberRole = Database['public']['Enums']['member_role']
 export type ColumnCategory = Database['public']['Enums']['column_category']
 
