@@ -286,11 +286,16 @@ const ERROR = 'text-sm text-danger-text dark:text-danger-text-dark'
         type="text"
         autocomplete="off"
         :maxlength="COLUMN_NAME_MAX_LENGTH"
-        :readonly="isPaused"
+        :readonly="isPaused || isAdding"
         :class="INPUT"
       />
       <label :for="`${id}-new-category`" class="text-sm font-semibold">New column category</label>
-      <select :id="`${id}-new-category`" v-model="newCategory" :disabled="isPaused" :class="INPUT">
+      <select
+        :id="`${id}-new-category`"
+        v-model="newCategory"
+        :disabled="isPaused || isAdding"
+        :class="INPUT"
+      >
         <option v-for="category in CATEGORY_IDS" :key="category" :value="category">
           {{ COLUMN_CATEGORIES[category].label }}
         </option>

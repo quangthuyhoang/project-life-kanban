@@ -9,6 +9,7 @@ import unicodedata
 from uuid import UUID
 
 from sqlalchemy import exists, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ConflictError, NotFoundError
@@ -48,25 +49,51 @@ async def create_column(
     project_id: UUID,
     data: ColumnCreate,
 ) -> BoardColumn:
-    """Add a column, by default after the last one, with a slug derived from its name."""
+    """Add a column, by default after the last one, with a slug derived from its name.
+
+    With `data.id`, repeating a create returns the column the first one made, unchanged.
+    """
     role = await lock_project(session, project_id, user_id)
     require(role, Action.MANAGE_COLUMNS, resource="project")
+
+    if data.id is not None:
+        existing = await session.get(BoardColumn, data.id, populate_existing=True)
+        if existing is not None:
+            if existing.project_id != project_id:
+                raise _id_unavailable()
+            return existing
 
     position = data.position
     if position is None:
         position = await end_column_position(session, project_id)
-    column = BoardColumn(
-        project_id=project_id,
-        name=data.name,
-        slug=await _free_slug(session, project_id, data.name),
-        category=data.category,
-        position=position,
+    values: dict[str, object] = {
+        "project_id": project_id,
+        "name": data.name,
+        "slug": await _free_slug(session, project_id, data.name),
+        "category": data.category,
+        "position": position,
+    }
+    if data.id is not None:
+        values["id"] = data.id
+    # The same id may be going into another project: its lock is not ours, so only the primary
+    # key sees it, and nothing is inserted here.
+    new_id = await session.scalar(
+        insert(BoardColumn)
+        .values(values)
+        .on_conflict_do_nothing(index_elements=[BoardColumn.id])
+        .returning(BoardColumn.id)
     )
-    session.add(column)
-    await session.flush()
+    if new_id is None:
+        raise _id_unavailable()
+    column = await session.get_one(BoardColumn, new_id)
     await renumber_columns_if_crowded(session, column)
     await session.refresh(column)
     return column
+
+
+def _id_unavailable() -> ConflictError:
+    """Says only that the id can't be used, never what holds it."""
+    return ConflictError("that id is not available", code="id_unavailable")
 
 
 async def update_column(

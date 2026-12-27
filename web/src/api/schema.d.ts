@@ -456,6 +456,8 @@ export interface components {
      */
     ColumnCreate: {
       category: components['schemas']['ColumnCategory']
+      /** Id */
+      id?: string | null
       /** Name */
       name: string
       /** Position */
@@ -629,6 +631,8 @@ export interface components {
       color?: string | null
       /** Icon */
       icon?: string | null
+      /** Id */
+      id?: string | null
       /** Name */
       name: string
       template: components['schemas']['ProjectTemplate']

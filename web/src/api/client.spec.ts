@@ -19,6 +19,7 @@ vi.mock('@/router', () => ({ router: routerMock }))
 import {
   ApiError,
   REQUEST_TIMEOUT_MS,
+  SESSION_CHECK_MS,
   UserChangedError,
   apiFetch,
   completeCard,
@@ -510,5 +511,21 @@ describe('a server that never answers', () => {
     const result = getMe().catch((error: unknown) => error)
     await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
     expect(await result).toMatchObject({ status: 0 })
+  })
+
+  it.each([
+    ['there is no answer', () => new Promise<Response>(() => undefined), { status: 0 }],
+    ['the server answers', () => Promise.resolve(json(200, ME)), ME],
+  ])('still settles when the session cannot be read and %s', async (_name, answer, outcome) => {
+    fetchMock.mockImplementation(() => {
+      // From here on the session is being renewed, and the renewal never ends.
+      auth.getSession.mockImplementation(() => new Promise(() => undefined))
+      return answer()
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const done = vi.fn()
+    getMe().then(done, done)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + SESSION_CHECK_MS)
+    expect(done).toHaveBeenCalledWith(expect.objectContaining(outcome))
   })
 })

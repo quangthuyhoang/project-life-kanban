@@ -2,8 +2,9 @@
 // An authenticated request is bound to the user who started it: it is never sent, retried or
 // recorded in the server status once somebody else (or nobody) is signed in.
 import { config } from '@/config'
+import { within } from '@/lib/timeout'
 import { router } from '@/router'
-import { useAuthStore } from '@/stores/auth'
+import { useAuthStore, type Credentials } from '@/stores/auth'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import type {
   Card,
@@ -26,6 +27,9 @@ const HEALTH_TIMEOUT_MS = 5_000
 // A write takes milliseconds, so this only has to outlast a slow mobile network and a server that
 // is still waking; after it the user is told, rather than left looking at a change that isn't saved.
 export const REQUEST_TIMEOUT_MS = 20_000
+// Judging an answer must not wait on the session: a renewal that gets no reply never ends, and
+// this check runs outside the request's deadline.
+export const SESSION_CHECK_MS = 1_000
 
 /**
  * status 0 means the network failed; 401 means the session is unusable; 503 means retry later.
@@ -99,10 +103,15 @@ async function tokenFor(userId: string | undefined): Promise<string> {
   return live.token
 }
 
-/** Like `tokenFor`, but for judging an answer: being unable to read the session is not a change. */
+/**
+ * Like `tokenFor`, but for judging an answer: being unable to read the session, or to read it in
+ * time, is not a change.
+ */
 async function isStillUser(userId: string | undefined): Promise<boolean> {
   const auth = useAuthStore()
-  const live = await auth.getCredentials()
+  const live = await within(SESSION_CHECK_MS, auth.getCredentials()).catch((): Credentials => ({
+    status: 'network',
+  }))
   if (live.status === 'none' || (live.status === 'ok' && live.userId !== userId)) return false
   return auth.user?.id === userId
 }

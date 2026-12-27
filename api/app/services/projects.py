@@ -8,12 +8,13 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.errors import ConflictError
 from app.models.enums import EventOrigin, MemberRole, ProjectKind
 from app.models.project import Project, ProjectMember
-from app.permissions import Action, require
+from app.permissions import Action, get_role, require
 from app.schemas.projects import ProjectCreate, ProjectTemplate, ProjectUpdate
 from app.services.locks import lock_project
 
@@ -28,11 +29,21 @@ CREATE_DEFAULT_COLUMNS = text("select public.create_default_columns(:project_id,
 async def create_project(
     session: AsyncSession, *, user_id: UUID, origin: EventOrigin, data: ProjectCreate
 ) -> Project:
-    """A project owned by the caller, with its template's columns. Any user may create one."""
+    """A project owned by the caller, with its template's columns. Any user may create one.
+
+    With `data.id`, repeating a create returns the project the first one made, unchanged.
+    """
     fields = data.model_dump(exclude={"template"}, exclude_none=True)
-    project = Project(kind=TEMPLATE_KINDS[data.template], created_by=user_id, **fields)
-    session.add(project)
-    await session.flush()
+    # A repeat that arrives while the first is still open waits here for it, then inserts nothing.
+    new_id = await session.scalar(
+        insert(Project)
+        .values(kind=TEMPLATE_KINDS[data.template], created_by=user_id, **fields)
+        .on_conflict_do_nothing(index_elements=[Project.id])
+        .returning(Project.id)
+    )
+    if new_id is None:
+        return await _repeated_project(session, data.id, user_id)
+    project = await session.get_one(Project, new_id)
     session.add(
         ProjectMember(
             project_id=project.id, user_id=user_id, role=MemberRole.OWNER, added_by=user_id
@@ -43,6 +54,21 @@ async def create_project(
         CREATE_DEFAULT_COLUMNS, {"project_id": project.id, "template": data.template.value}
     )
     await session.refresh(project)
+    return project
+
+
+async def _repeated_project(
+    session: AsyncSession, project_id: UUID | None, user_id: UUID
+) -> Project:
+    """The project an earlier create with this id made, if it was the caller's create."""
+    project = await session.get(Project, project_id, populate_existing=True)
+    # A creator who has since left the project may not read it through a repeat either.
+    if (
+        project is None
+        or project.created_by != user_id
+        or await get_role(session, project.id, user_id) is None
+    ):
+        raise ConflictError("that id is not available", code="id_unavailable")
     return project
 
 

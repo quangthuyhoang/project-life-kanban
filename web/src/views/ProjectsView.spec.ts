@@ -51,7 +51,7 @@ vi.mock('@/api/client', () => ({
 import ProjectsView from '@/views/ProjectsView.vue'
 import { RETRY_DELAYS_MS } from '@/composables/useRefreshOnResume'
 import { useAuthStore } from '@/stores/auth'
-import { useProjectAdminStore } from '@/stores/projectAdmin'
+import { useFailuresStore } from '@/stores/failures'
 import { useServerStatusStore } from '@/stores/serverStatus'
 
 const INBOX = {
@@ -307,6 +307,7 @@ describe('ProjectsView archived projects and new ones', () => {
       template,
       color: '#6366f1',
       icon: null,
+      id: expect.any(String),
     })
     expect(push).toHaveBeenCalledWith({ name: 'board', params: { projectId: 'new' } })
   })
@@ -337,9 +338,44 @@ describe('ProjectsView archived projects and new ones', () => {
     else wrapper.unmount()
     fail(new Error('boom'))
     await flushPromises()
-    const [problem] = useProjectAdminStore().problems
-    expect(problem?.message).toContain('Creating “Shed”')
-    if (close) expect(wrapper.get('[role="alert"]').text()).toContain('Creating “Shed”')
+    expect(useFailuresStore().list).toMatchObject([{ kind: 'new-project', body: { name: 'Shed' } }])
+    expect(useFailuresStore().list[0]?.message).toContain('Creating “Shed”')
+  })
+
+  async function createShed(wrapper: Awaited<ReturnType<typeof mountView>>): Promise<void> {
+    await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+    await wrapper.get('dialog input[type="text"]').setValue('Shed')
+    await wrapper.get('dialog form').trigger('submit')
+    await flushPromises()
+  }
+
+  it('keeps the form disabled after leaving and returning during a create', async () => {
+    createProject.mockReturnValue(new Promise(() => undefined))
+    const first = await mountView()
+    await createShed(first)
+    first.unmount()
+    const again = await mountView()
+    await createShed(again)
+    expect(again.get('dialog button[type="submit"]').text()).toBe('Creating…')
+    expect(again.get('dialog button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(again.get('dialog input[type="text"]').attributes('readonly')).toBeDefined()
+    expect(again.get('dialog input[value="family"]').element.matches(':disabled')).toBe(true)
+    expect(createProject).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the notice when the same project is then created from the form', async () => {
+    createProject.mockRejectedValueOnce(new Error('boom'))
+    createProject.mockResolvedValue({ ...INBOX, id: 'new', name: 'Shed' })
+    const wrapper = await mountView()
+    await createShed(wrapper)
+    await wrapper.get('dialog [aria-label="Close"]').trigger('click')
+    useFailuresStore().report({
+      kind: 'new-project',
+      body: { name: 'Shed', template: 'family', color: '#6366f1', icon: null },
+      message: 'Creating “Shed”: no',
+    })
+    await createShed(wrapper)
+    expect(useFailuresStore().list).toEqual([])
   })
 
   it('still tells of a restore that fails after the screen was left', async () => {
@@ -354,7 +390,7 @@ describe('ProjectsView archived projects and new ones', () => {
     wrapper.unmount()
     fail(new Error('boom'))
     await flushPromises()
-    expect(useProjectAdminStore().problems[0]?.message).toContain('Restoring “Old shed”')
+    expect(useFailuresStore().list[0]?.message).toContain('Restoring “Old shed”')
   })
 
   it('says a slow restore is still running', async () => {

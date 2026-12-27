@@ -1,8 +1,9 @@
 // Project and column writes: create, restyle, archive and shape a board. Renames, colors and
 // reorders show at once; everything else waits for the server. The server's answers go into the
 // board and projects stores, so a refresh already on its way can't undo them. A write that gets no
-// answer may still have landed, so what the server has is read before anything is said.
-import { computed, ref, shallowRef } from 'vue'
+// answer may still have landed: a create is sent once more under the same id, and what the server
+// has is read before anything is said. Saying what failed is the caller's (stores/failures.ts).
+import { computed } from 'vue'
 import { defineStore } from 'pinia'
 import {
   ApiError,
@@ -12,10 +13,12 @@ import {
   describeWriteError,
   updateColumn as patchColumn,
   updateProject as patchProject,
+  UserChangedError,
 } from '@/api/client'
 import { positionBetween } from '@/lib/positions'
 import { supabase } from '@/lib/supabase'
 import { within } from '@/lib/timeout'
+import { newUuid } from '@/lib/uuid'
 import { useAuthStore } from '@/stores/auth'
 import {
   byPosition,
@@ -40,18 +43,14 @@ export type AdminResult<T> =
   | { readonly status: 'failed'; readonly message: string }
   | Abandoned
 
-/** A failure with nowhere left to say it: its sheet or screen had gone. */
-export interface AdminProblem {
-  readonly key: number
-  readonly message: string
-}
-
 /** A write on its way, with what it changes on screen meanwhile. */
 type Shown = { readonly key: number; readonly id: string } & (
   | { readonly target: 'project'; readonly patch: Partial<BoardProject> }
   | { readonly target: 'column'; readonly patch: Partial<BoardColumn> }
   /** Column `id` goes right after column `afterId`, or first. */
   | { readonly target: 'move'; readonly afterId: string | null }
+  /** Shows nothing; `id` is the project getting a column, or NEW_PROJECT. */
+  | { readonly target: 'create' }
 )
 type Change = Shown extends infer S ? (S extends Shown ? Omit<S, 'key'> : never) : never
 
@@ -62,15 +61,19 @@ const ERRORS: Readonly<Record<string, string>> = {
   inbox_not_archivable: 'The Life Inbox can’t be archived.',
   needs_done_column: 'A project needs a Done column.',
   needs_open_column: 'A project needs a column that isn’t Done.',
+  id_unavailable: 'That could not be created. Try again.',
 }
 
-// The API takes no id from us for these, so trying again could make a second one.
+// The same request goes out under the same id again, so the server makes it at most once.
 export const PROJECT_MAY_EXIST =
   'The server did not answer, so the project may have been created. ' +
-  'Check your projects before trying again.'
+  'Trying the same again will not make a second one.'
 export const COLUMN_MAY_EXIST =
   'The server did not answer, so the column may have been added. ' +
-  'Check the columns before trying again.'
+  'Trying the same again will not make a second one.'
+
+/** The queue, and the `id` shown, for a project that doesn't exist yet. */
+const NEW_PROJECT = 'new'
 
 // What we had was out of date: read the board again.
 const STALE_CODES: ReadonlySet<string> = new Set(Object.keys(ERRORS))
@@ -82,6 +85,22 @@ function describe(error: unknown): string {
 /** No answer: the write may or may not have landed, and only reading tells. */
 function isUnanswered(error: unknown): boolean {
   return error instanceof ApiError && error.status === 0
+}
+
+/** Sends again, once, when there is no answer. Only for requests the server acts on at most once. */
+async function sendTwice<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send()
+  } catch (error) {
+    if (!isUnanswered(error)) throw error
+    try {
+      return await send()
+    } catch (again) {
+      if (again instanceof UserChangedError) throw again
+      // Whatever the second says, the first may have landed.
+      throw error
+    }
+  }
 }
 
 /** The columns with `columnId` moved right after `afterId`, or first. */
@@ -103,8 +122,9 @@ export const useProjectAdminStore = defineStore('projectAdmin', () => {
   const projects = useProjectsStore()
   // One write at a time per project, in the order they were made.
   const queue = createWriteQueue<Shown>(() => auth.user?.id)
-  const problems = shallowRef<readonly AdminProblem[]>([])
-  const lastKey = ref(0)
+  let lastKey = 0
+  // The id each create not yet seen to succeed was sent under, by what it asked for.
+  const createIds = new Map<string, string>()
 
   /** The board's project with changes still on their way; null until a board is ready. */
   const project = computed<BoardProject | null>(() => {
@@ -135,14 +155,15 @@ export const useProjectAdminStore = defineStore('projectAdmin', () => {
   /** Whether a save has taken longer than a moment. */
   const isSaving = computed(() => queue.slow.value.length > 0)
 
-  /** Keeps a failure on screen until it is dismissed. */
-  function report(message: string): void {
-    lastKey.value += 1
-    problems.value = [...problems.value, { key: lastKey.value, message }]
+  const isWriting = computed(() => queue.pending.value.length > 0)
+
+  function isCreating(id: string): boolean {
+    return queue.pending.value.some((write) => write.target === 'create' && write.id === id)
   }
 
-  function dismiss(key: number): void {
-    problems.value = problems.value.filter((problem) => problem.key !== key)
+  /** Whether a column is being added to this project. */
+  function isAddingColumn(projectId: string): boolean {
+    return isCreating(projectId)
   }
 
   function takeProject(saved: Project): void {
@@ -193,10 +214,10 @@ export const useProjectAdminStore = defineStore('projectAdmin', () => {
     confirm,
     unanswered,
   }: Write<T>): Promise<AdminResult<T>> {
-    lastKey.value += 1
+    lastKey += 1
     return queue.run<AdminResult<T>>(
       name,
-      { ...shown, key: lastKey.value },
+      { ...shown, key: lastKey },
       async () => ({ status: 'saved', saved: await send() }),
       async (error) => {
         if (STALE_CODES.has(apiErrorCode(error) ?? '')) {
@@ -211,19 +232,43 @@ export const useProjectAdminStore = defineStore('projectAdmin', () => {
     )
   }
 
+  /** The id for a create of `what`: the same one until it is seen to have succeeded. */
+  function createId(what: string): string {
+    const id = createIds.get(what) ?? newUuid()
+    createIds.set(what, id)
+    return id
+  }
+
+  /** Sends a create, and forgets its id once that is used up or can't be used. */
+  async function createUnder<T>(what: string, send: () => Promise<T>): Promise<T> {
+    try {
+      const saved = await sendTwice(send)
+      createIds.delete(what)
+      return saved
+    } catch (error) {
+      if (apiErrorCode(error) === 'id_unavailable') createIds.delete(what)
+      throw error
+    }
+  }
+
   function createProject(body: ProjectCreate): Promise<AdminResult<Project>> {
+    const { name, template, color, icon } = body
+    const what = JSON.stringify([name, template, color, icon])
+    const id = createId(what)
     return write({
-      queue: 'new',
-      shown: { target: 'project', id: 'new', patch: {} },
+      queue: NEW_PROJECT,
+      shown: { target: 'create', id: NEW_PROJECT },
       send: async () => {
-        const saved = await postProject(body)
+        const saved = await createUnder(what, () => postProject({ ...body, id }))
         takeProject(saved)
         return saved
       },
-      // Nothing tells ours apart from one of the same name, so only show the list as it is.
       confirm: async () => {
-        await within(READ_TIMEOUT_MS, projects.load())
-        return null
+        const saved = await readProject(id)
+        if (saved) createIds.delete(what)
+        // Not there yet: show the list as it is.
+        else await within(READ_TIMEOUT_MS, projects.load())
+        return saved
       },
       unanswered: PROJECT_MAY_EXIST,
     })
@@ -259,19 +304,23 @@ export const useProjectAdminStore = defineStore('projectAdmin', () => {
   }
 
   function createColumn(projectId: string, body: ColumnCreate): Promise<AdminResult<Column>> {
+    const { name, category, position } = body
+    const what = JSON.stringify([projectId, name, category, position])
+    const id = createId(what)
     return write({
       queue: projectId,
-      shown: { target: 'project', id: projectId, patch: {} },
+      shown: { target: 'create', id: projectId },
       send: async () => {
-        const saved = await postColumn(projectId, body)
+        const saved = await createUnder(what, () => postColumn(projectId, { ...body, id }))
         board.acceptColumn(saved)
         // Adding may have renumbered the others; the next move is worked out from them.
         await readColumns(projectId).catch(() => undefined)
         return saved
       },
       confirm: async () => {
-        await readColumns(projectId)
-        return null
+        const saved = (await readColumns(projectId)).find((column) => column.id === id)
+        if (saved) createIds.delete(what)
+        return saved ?? null
       },
       unanswered: COLUMN_MAY_EXIST,
     })
@@ -353,9 +402,9 @@ export const useProjectAdminStore = defineStore('projectAdmin', () => {
     project,
     columns,
     isSaving,
-    problems,
-    report,
-    dismiss,
+    isWriting,
+    isCreatingProject: computed(() => isCreating(NEW_PROJECT)),
+    isAddingColumn,
     createProject,
     updateProject,
     createColumn,

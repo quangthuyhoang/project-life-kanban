@@ -26,8 +26,10 @@ import {
   updateProject,
 } from '@/api/client'
 import BoardView from '@/views/BoardView.vue'
+import FailureCentre from '@/views/FailureCentre.vue'
 import { useAuthStore } from '@/stores/auth'
-import { useProjectAdminStore } from '@/stores/projectAdmin'
+import { useBoardStore } from '@/stores/board'
+import { useFailuresStore } from '@/stores/failures'
 import { SLOW_SAVE_MS } from '@/stores/writeQueue'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import {
@@ -66,7 +68,7 @@ async function visit(path = `/projects/${PROJECT_ID}`): Promise<void> {
     ],
   })
   await router.push(path)
-  view = mount(defineComponent({ render: () => h(RouterView) }), {
+  view = mount(defineComponent({ render: () => [h(FailureCentre), h(RouterView)] }), {
     global: { plugins: [router] },
     attachTo: document.body,
   })
@@ -83,7 +85,10 @@ function button(name: string) {
 }
 const byLabel = <T extends Element = HTMLInputElement>(label: string) =>
   view.get<T>(`[aria-label="${label}"]`)
-const alerts = (): string[] => all('[role="alert"]').map((a) => a.text())
+// What is said in place, and what the app keeps for what has gone out of sight.
+const alerts = (): string[] =>
+  all('[role="alert"], section[aria-label="Not saved"] li > p').map((a) => a.text())
+const kept = (): string[] => useFailuresStore().list.map((failure) => failure.message)
 const columnNames = (): string[] => all('section h2 > span:first-child').map((s) => s.text())
 const sheetOrder = (): string[] =>
   all('ol input').map((input) => (input.element as HTMLInputElement).value)
@@ -294,8 +299,8 @@ describe('project settings', () => {
     await router.push('/projects')
     fail(offline)
     await flushPromises()
-    expect(useProjectAdminStore().problems.map((problem) => problem.message)).toEqual([
-      'Saving “House”: Could not reach the server, so this may not have been saved.',
+    expect(kept()).toEqual([
+      'Renaming “House” to “Home”: Could not reach the server, so this may not have been saved.',
     ])
   })
 
@@ -491,7 +496,11 @@ describe('columns', () => {
     const form = view.get('dialog ol + form')
     await form.trigger('submit')
     await form.trigger('submit')
-    expect(createColumn).toHaveBeenCalledWith(PROJECT_ID, { name: 'Later', category: 'todo' })
+    expect(createColumn).toHaveBeenCalledWith(PROJECT_ID, {
+      name: 'Later',
+      category: 'todo',
+      id: expect.any(String),
+    })
     db.tables.board_columns = [
       ...(db.tables.board_columns ?? []),
       makeColumn({ id: 'new', name: 'Later', position: 4000 }),
@@ -502,5 +511,116 @@ describe('columns', () => {
     expect(createColumn).toHaveBeenCalledTimes(1)
     expect(columnNames()).toEqual(['To do', 'Doing', 'Done', 'Later'])
     expect(input.element.value).toBe('')
+  })
+})
+
+describe('losing the controls mid-edit', () => {
+  const settings = () => view.find('dialog input[type="text"]')
+
+  it('says why the sheet closed, and keeps what had failed in it', async () => {
+    let fail: (reason: unknown) => void = () => undefined
+    vi.mocked(updateColumn).mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    await visit()
+    await tap('Columns')
+    await byLabel('Name of column Doing').setValue('Now')
+    await view.get('dialog li:nth-child(2) form').trigger('submit')
+    await flushPromises()
+    asMember('editor')
+    fail(refusal('forbidden'))
+    await flushPromises()
+    expect(view.find('dialog ol').exists()).toBe(false)
+    expect(kept()).toEqual([
+      expect.stringContaining('were closed because you are no longer an owner'),
+      'Renaming “Doing” to “Now”: Only an owner can do that.',
+    ])
+  })
+
+  it('keeps what had already failed in a sheet that then closes', async () => {
+    vi.mocked(updateColumn).mockRejectedValue(offline)
+    await visit()
+    await tap('Columns')
+    await byLabel('Name of column Doing').setValue('Now')
+    await view.get('dialog li:nth-child(2) form').trigger('submit')
+    await flushPromises()
+    expect(kept()).toEqual([])
+    asMember('editor')
+    await useBoardStore().load(PROJECT_ID)
+    await flushPromises()
+    expect(kept()).toContainEqual(expect.stringContaining('Renaming “Doing” to “Now”'))
+  })
+
+  it('says nothing about a sheet closed by going to another board', async () => {
+    await visit()
+    await tap('Project settings')
+    await router.push('/projects/99999999-9999-4999-8999-999999999999')
+    await flushPromises()
+    expect(kept()).toEqual([])
+  })
+
+  it('says so when someone else archives the project under an open sheet', async () => {
+    await visit()
+    await tap('Project settings')
+    archived()
+    await useBoardStore().load(PROJECT_ID)
+    await flushPromises()
+    expect(settings().exists()).toBe(false)
+    expect(kept()).toEqual([expect.stringContaining('the project was archived')])
+  })
+
+  it('says nothing about a sheet closed by archiving from it', async () => {
+    vi.mocked(updateProject).mockImplementation(() => {
+      archived()
+      return Promise.resolve(makeProjectOut({ archived_at: '2026-12-27T00:00:00Z' }))
+    })
+    await visit()
+    await tap('Project settings')
+    await tap('Archive project…')
+    await tap('Archive')
+    expect(updateProject).toHaveBeenCalled()
+    expect(kept()).toEqual([])
+  })
+})
+
+describe('adding a column that gets no answer', () => {
+  const offlineTwice = () =>
+    vi.mocked(createColumn).mockRejectedValueOnce(offline).mockRejectedValueOnce(offline)
+  const ids = () => vi.mocked(createColumn).mock.calls.map(([, body]) => body.id)
+
+  async function add(name: string): Promise<void> {
+    await view.get('dialog input[id$="new-name"]').setValue(name)
+    await view.get('dialog ol + form').trigger('submit')
+    await flushPromises()
+  }
+
+  it('keeps the form busy when the board is left and opened again meanwhile', async () => {
+    vi.mocked(createColumn).mockReturnValue(new Promise(() => undefined))
+    await visit()
+    await tap('Columns')
+    await add('Later')
+    await router.push('/projects')
+    await flushPromises()
+    await router.push(`/projects/${PROJECT_ID}`)
+    await flushPromises()
+    await tap('Columns')
+    expect(button('Adding…').attributes('disabled')).toBeDefined()
+    expect(view.get('dialog input[id$="new-name"]').attributes('readonly')).toBeDefined()
+    expect(view.get('dialog select[id$="new-category"]').attributes('disabled')).toBeDefined()
+    await add('Later')
+    expect(createColumn).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops the notice when the same column is then added from the form', async () => {
+    offlineTwice()
+    vi.mocked(createColumn).mockResolvedValue(makeColumnOut({ id: 'new', name: 'Later' }))
+    await visit()
+    await tap('Columns')
+    await view.get('dialog input[id$="new-name"]').setValue('Later')
+    await view.get('dialog ol + form').trigger('submit')
+    await tap('Close')
+    expect(kept()).toEqual([expect.stringContaining('Adding “Later”')])
+    await tap('Columns')
+    await add('Later')
+    expect(kept()).toEqual([])
+    expect(new Set(ids()).size).toBe(1)
   })
 })

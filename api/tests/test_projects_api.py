@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.board_column import BoardColumn
@@ -309,3 +309,68 @@ async def test_only_the_owner_unarchives(
     )
 
     assert response.status_code == (404 if role is None else 403)
+
+
+async def columns_of(db_session: AsyncSession, project_id: str) -> list[uuid.UUID]:
+    query = select(BoardColumn.id).where(BoardColumn.project_id == uuid.UUID(project_id))
+    return list(await db_session.scalars(query.order_by(BoardColumn.id)))
+
+
+async def test_repeating_a_project_create_returns_the_first_one_unchanged(
+    client: AsyncClient, db_session: AsyncSession, mint_token: TokenMinter
+) -> None:
+    user = await make_user(db_session)
+    await db_session.commit()
+    headers = auth(mint_token, user)
+    project_id = str(uuid.uuid4())
+    body = {"id": project_id, "name": "Once", "template": "family"}
+    first = await client.post("/api/projects", json=body, headers=headers)
+    columns = await columns_of(db_session, project_id)
+
+    again = await client.post(
+        "/api/projects", json={**body, "name": "Twice", "template": "business"}, headers=headers
+    )
+
+    assert (first.status_code, again.status_code) == (201, 201)
+    assert first.json()["id"] == project_id
+    assert again.json() == first.json()
+    assert await columns_of(db_session, project_id) == columns
+
+
+async def test_a_project_id_held_by_somebody_else_is_unavailable_and_says_nothing(
+    client: AsyncClient, board: Board, mint_token: TokenMinter
+) -> None:
+    body = {"id": str(board.project_id), "name": "Mine", "template": "family"}
+
+    # An editor of the project did not create it, so even a member may not claim the id.
+    responses = [
+        await client.post("/api/projects", json=body, headers=auth(mint_token, user))
+        for user in (board.outsider, board.users[MemberRole.EDITOR])
+    ]
+
+    for response in responses:
+        assert response.status_code == 409
+        assert response.json() == {
+            "detail": {"code": "id_unavailable", "message": "that id is not available"}
+        }
+
+
+async def test_a_creator_who_left_cannot_read_the_project_by_repeating_the_create(
+    client: AsyncClient, board: Board, db_session: AsyncSession, mint_token: TokenMinter
+) -> None:
+    project = await db_session.get_one(Project, board.project_id)
+    project.created_by = board.users[MemberRole.EDITOR]
+    await db_session.commit()
+    await db_session.execute(
+        delete(ProjectMember).where(ProjectMember.user_id == board.users[MemberRole.EDITOR])
+    )
+    await db_session.commit()
+
+    response = await client.post(
+        "/api/projects",
+        json={"id": str(board.project_id), "name": "Back", "template": "family"},
+        headers=auth(mint_token, board.users[MemberRole.EDITOR]),
+    )
+
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "id_unavailable"

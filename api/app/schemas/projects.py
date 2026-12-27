@@ -43,6 +43,8 @@ class ProjectCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # Chosen by the client, so that a create it repeats makes one project.
+    id: UUID | None = None
     name: Name
     template: ProjectTemplate
     # Null or absent: the database's default colour, and no icon.

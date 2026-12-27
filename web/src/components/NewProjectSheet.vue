@@ -46,8 +46,8 @@ function submit(): void {
 <template>
   <BottomSheet v-model:open="isOpen" title="New project">
     <form :id="`${id}-form`" class="flex flex-col gap-4" @submit.prevent="submit">
-      <ProjectFields v-model="draft" :is-read-only="pausedReason !== null" />
-      <fieldset :disabled="pausedReason !== null">
+      <ProjectFields v-model="draft" :is-read-only="pausedReason !== null || isCreating" />
+      <fieldset :disabled="pausedReason !== null || isCreating">
         <legend class="mb-1 text-sm font-semibold">Template</legend>
         <label v-for="option in TEMPLATE_IDS" :key="option" class="flex min-h-11 gap-2 py-1">
           <input

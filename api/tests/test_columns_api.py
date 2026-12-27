@@ -355,3 +355,55 @@ async def test_a_project_keeps_a_done_column_and_an_open_one(
     assert (last_open.status_code, last_open.json()["detail"]["code"]) == (409, "needs_open_column")
     query = select(BoardColumn.category).where(BoardColumn.project_id == board.project_id)
     assert sorted(await db_session.scalars(query)).count(ColumnCategory.PENDING_APPROVAL) == 1
+
+
+async def test_repeating_a_column_create_returns_the_first_one_unchanged(
+    client: AsyncClient, board: Board, db_session: AsyncSession, mint_token: TokenMinter
+) -> None:
+    headers = auth(mint_token, board.owner)
+    column_id = str(uuid.uuid4())
+    first = await add_column(client, board, headers, id=column_id)
+    slugs = await slugs_in_order(db_session, board)
+
+    again = await add_column(client, board, headers, id=column_id, name="Other", category="done")
+
+    assert first["id"] == column_id
+    assert again == first
+    assert await slugs_in_order(db_session, board) == slugs
+
+
+async def test_a_column_id_from_another_project_is_unavailable_and_says_nothing(
+    client: AsyncClient, board: Board, db_session: AsyncSession, mint_token: TokenMinter
+) -> None:
+    other = await make_board(db_session)
+    await db_session.commit()
+
+    response = await client.post(
+        f"/api/projects/{board.project_id}/columns",
+        json={"id": str(other.columns["to-do"]), "name": "Mine", "category": "todo"},
+        headers=auth(mint_token, board.owner),
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": {"code": "id_unavailable", "message": "that id is not available"}
+    }
+
+
+@pytest.mark.parametrize(
+    ("role", "status"), [(MemberRole.EDITOR, 403), (MemberRole.VIEWER, 403), (None, 404)]
+)
+async def test_only_an_owner_gets_a_column_back_by_repeating_its_create(
+    client: AsyncClient,
+    board: Board,
+    mint_token: TokenMinter,
+    role: MemberRole | None,
+    status: int,
+) -> None:
+    response = await client.post(
+        f"/api/projects/{board.project_id}/columns",
+        json={"id": str(board.columns["to-do"]), "name": "To do", "category": "todo"},
+        headers=auth(mint_token, board.outsider if role is None else board.users[role]),
+    )
+
+    assert response.status_code == status

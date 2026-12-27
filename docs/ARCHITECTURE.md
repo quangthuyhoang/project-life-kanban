@@ -277,7 +277,7 @@ web/src/
   api/          client.ts (writes → FastAPI) + generated API and DB types
                 card writes are called through the board store's actions, not from screens
   stores/       auth · me · projects · board · projectAdmin (project and column writes) · today
-                · serverStatus (realtime planned)
+                · failures (writes that failed out of sight) · serverStatus (realtime planned)
                 cardWrites and writeQueue are helpers for the write stores, not stores themselves
                 appPinia.ts discards every store but auth and serverStatus when the user changes
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
@@ -289,13 +289,13 @@ web/src/
                 uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView (with BoardSettings) · SettingsView
+                FailureCentre (in the app shell; what was not saved)
                 InviteAcceptView · ShareView · OAuthConsentView
   components/   KanbanColumn · CardItem · CardSheet (bottom sheet) with CardFields, CardAddForm,
                 CardMoveList, CardProblem · CardNotes (rendered Markdown, lazy)
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
                 BottomSheet (shared modal sheet) · CardBadges (due, critical, priority)
                 NewProjectSheet, ProjectSettingsSheet (with ProjectFields) · ColumnsSheet
-                UnsavedNotice, AdminProblems (writes that failed out of sight)
                 PausedNotice · TodayItem
 ```
 
@@ -305,9 +305,11 @@ web/src/
 - Moving across columns uses a **"Move to…" bottom sheet**, which is more reliable than dragging across columns on a phone. Desktop gets full drag-and-drop.
 - A card opens at `/projects/:projectId?card=<id>` (so Back closes it, and other screens can link to it). "Move to…" and the unsaved-changes question replace the sheet's content; there is never a second dialog on top.
 
-**Card writes** are actions on the board store (`createCard`, `updateCard`, `moveCard`, `completeCard`). The change shows at once as a layer over the server's cards, so a failure removes only that write's change and a refresh can't undo it. Writes to one card are sent one at a time, each on the version the previous one returned; anybody else's change still answers `409`, and the sheet then keeps the typed text and says what changed. A write that sends a `position` reloads the board afterwards, because the server may have renumbered the column. A form's save only follows writes made since it last read the card, so it is never applied over content it has not shown. Requests to the API are abandoned after 20 s (a sleeping home computer never answers); the card is then read again, since the write may have landed. A save slower than a second is marked on the board.
+**Card writes** are actions on the board store (`createCard`, `updateCard`, `moveCard`, `completeCard`). The change shows at once as a layer over the server's cards, so a failure removes only that write's change and a refresh can't undo it. Writes to one card are sent one at a time, each on the version the previous one returned; anybody else's change still answers `409`, and the sheet then keeps the typed text and says what changed. Whenever an answer or a re-read holds changes the write did not ask for, the sheet lists them, their notes included, so a later save never replaces something unseen. Discard during a save goes back to what was sent. A write that sends a `position` reloads the board afterwards, because the server may have renumbered the column. A form's save only follows writes made since it last read the card, so it is never applied over content it has not shown. Requests to the API are abandoned after 20 s (a sleeping home computer never answers); the card is then read again, since the write may have landed. Nothing waits on a session renewal without a limit: judging an answer gives the session 1 s, and then takes the user to be the same. A save slower than a second is marked on the board.
 
-**Project and column writes** are actions on the `projectAdmin` store. Renames, colors, icons and column moves show at once and roll back on failure; creating, archiving, restoring and category changes wait for the server. Writes to one project are sent one at a time; card and project writes share that queue (`stores/writeQueue.ts`), which also marks a save slower than a second. A queued column move is worked out from the server's columns when it is sent, so it survives a renumber. A request with no answer may still have landed, so the row is read before anything is said: an update found on the server counts as saved. A create has no client id to look for and is never retried; the list is read again and the user is told to check it. A failure whose sheet or screen has gone stays on the Projects screen and the boards until dismissed. These rows have no `version`, so the server's answer is handed to the board store, which keeps it over any load that started earlier. A change to or from the `done` category asks first and reloads the board.
+**Project and column writes** are actions on the `projectAdmin` store. Renames, colors, icons and column moves show at once and roll back on failure; creating, archiving, restoring and category changes wait for the server. Writes to one project are sent one at a time; card and project writes share that queue (`stores/writeQueue.ts`), which also marks a save slower than a second. A queued column move is worked out from the server's columns when it is sent, so it survives a renumber. A request with no answer may still have landed, so the row is read before anything is said: an update found on the server counts as saved. A create is sent under a client id and, unanswered, sent once more under the same one; only if that fails too and the row isn't there is the user told it may have been created. The store keeps the id for the same request until it succeeds, and knows which creates are on their way, so a form stays disabled after its screen is left and reopened. These rows have no `version`, so the server's answer is handed to the board store, which keeps it over any load that started earlier. A change to or from the `done` category asks first and reloads the board.
+
+**Nothing fails silently.** A failed write is said by the sheet or form that made it. If that has gone (closed, navigated away, or closed because the user stopped being an owner), it goes into the `failures` store instead, and `FailureCentre` shows it in the app shell's header on every signed-in screen until dismissed or resolved: what was lost, with "Open card" (a failed save's text goes back into the form), "Try again" (an add or a create, under the same id) or "Open board". It is announced politely. The list and pending writes are in memory only, so the browser is asked to confirm before the page is left while either exists (iOS Safari ignores this), and it is cleared when the user changes. A new write path must report there too.
 
 **Owner controls** are on the Projects screen ("New project", and Restore in the collapsed "Archived" list) and in the board header ("Columns" and "Project settings" sheets). A board of an archived project is read-only: card controls are turned off the same way as while changes are paused, with that as the reason. Project colors are picked from `lib/palette.ts` (at least 3:1 on both themes); a color from elsewhere is kept until changed. The column names shown for each template mirror the SQL function `create_default_columns`, and a test compares them.
 
@@ -342,7 +344,7 @@ supabase/tests/    pgTAP (`supabase test db`): schema, signup defaults, RLS, tod
 api/Dockerfile     same image runs at home now, on Fly.io later
 ```
 
-**Repeating a create.** `CardCreate` takes an optional `id` chosen by the client. Sending the same create again (a lost answer, or a browser resending the request) returns the card the first one made, with no second event. An id held by any other card (another project, or another member's) is `409 id_unavailable`, which says nothing about that card.
+**Repeating a create.** `CardCreate` takes an optional `id` chosen by the client. Sending the same create again (a lost answer, or a browser resending the request) returns the card the first one made, with no second event. An id held by any other card (another project, or another member's) is `409 id_unavailable`, which says nothing about that card. `ProjectCreate` and `ColumnCreate` take the same optional `id`: a project repeats for its creator, while still a member; a column for an owner of the same project. A repeated project create adds no second set of columns.
 
 **Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
 

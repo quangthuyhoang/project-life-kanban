@@ -14,7 +14,6 @@ import { within } from '@/lib/timeout'
 import { isUuid, newUuid } from '@/lib/uuid'
 import { useAuthStore } from '@/stores/auth'
 import { createCardWrites, type WriteResult } from '@/stores/cardWrites'
-import type { CardDraft } from '@/lib/cardForm'
 import type { Card, CardChanges, MemberRole, Tables } from '@/api/types'
 
 export type { WriteResult } from '@/stores/cardWrites'
@@ -65,15 +64,6 @@ export type BoardState =
 export interface Member {
   readonly userId: string
   readonly name: string
-}
-
-/** What a card's sheet was holding when its save failed after the sheet had gone. */
-export interface Unsaved {
-  readonly projectId: string
-  /** The card the typed text was based on. */
-  readonly card: Card
-  readonly draft: CardDraft
-  readonly message: string
 }
 
 /** True while the server has not confirmed the card: it can't be opened or moved. */
@@ -153,7 +143,6 @@ export function byPosition(
 export const useBoardStore = defineStore('board', () => {
   const auth = useAuthStore()
   const state = ref<BoardState>({ status: 'loading' })
-  const unsaved = ref<readonly Unsaved[]>([])
 
   // Only the newest load may write, so a slow earlier board never replaces a later one.
   let latestRequest = 0
@@ -492,15 +481,6 @@ export const useBoardStore = defineStore('board', () => {
     })
   }
 
-  /** Keeps typed text whose save failed after its sheet had gone, until it is shown again. */
-  function keepUnsaved(entry: Unsaved): void {
-    unsaved.value = [...unsaved.value.filter((other) => other.card.id !== entry.card.id), entry]
-  }
-
-  function dropUnsaved(cardId: string): void {
-    unsaved.value = unsaved.value.filter((entry) => entry.card.id !== cardId)
-  }
-
   return {
     state,
     cards,
@@ -517,9 +497,7 @@ export const useBoardStore = defineStore('board', () => {
     isPendingCard: isPending,
     hasPendingWrites: writes.hasPending,
     settled: writes.settled,
-    unsaved,
-    keepUnsaved,
-    dropUnsaved,
+    isWriting: computed(() => writes.pending.value.length > 0),
     createCard,
     updateCard,
     moveCard,

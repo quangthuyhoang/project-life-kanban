@@ -26,7 +26,9 @@ import { useBoardStore } from '@/stores/board'
 import { SLOW_SAVE_MS } from '@/stores/cardWrites'
 import type { Card } from '@/api/types'
 import BoardView from '@/views/BoardView.vue'
+import FailureCentre from '@/views/FailureCentre.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useFailuresStore } from '@/stores/failures'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import {
   CARD_ID,
@@ -67,7 +69,7 @@ async function visit(path: string = BOARD, history = createMemoryHistory()): Pro
     ],
   })
   await router.push(path)
-  view = mount(defineComponent({ render: () => h(RouterView) }), {
+  view = mount(defineComponent({ render: () => [h(FailureCentre), h(RouterView)] }), {
     global: { plugins: [router] },
     attachTo: document.body,
   })
@@ -705,7 +707,8 @@ describe('late and unexpected answers', () => {
     await visit()
     await openCard()
     await tap('Complete')
-    expect(dialog().get('[role="status"]').text()).toContain('Title is now “Renamed by them”.')
+    expect(dialog().get('[role="status"]').text()).toBe('Completed.')
+    expect(alertText()).toContain('Title is now “Renamed by them”.')
   })
 
   it('keeps the typed text readable when access to the board is lost', async () => {
@@ -981,4 +984,171 @@ it('still says a save failed after a later completion goes through', async () =>
   await tap('Complete')
   expect(alertText()).toContain('may not have been saved')
   expect(field('Title').element.value).toBe('Unsent')
+})
+
+describe('what fails out of sight', () => {
+  const offline = new ApiError(0, 'Network error')
+  const kept = () => useFailuresStore().list
+  const notices = (): string =>
+    view
+      .findAll('section[aria-label="Not saved"] li > p')
+      .map((line) => line.text())
+      .join(' ')
+  const sentIds = () => vi.mocked(createCard).mock.calls.map(([, body]) => body.id)
+
+  it.each([
+    ['completion', 'Could not complete “Fix the gate”.'],
+    ['move', 'Could not move “Fix the gate”.'],
+  ])('keeps a %s that fails after the sheet was closed', async (write, said) => {
+    const calls = hold(write === 'move' ? updateCard : completeCard)
+    await visit()
+    await openCard()
+    if (write === 'move') {
+      await tap('Move to…')
+      await tap('Review')
+    } else await tap('Complete')
+    await closeSheet()
+    await settle(() => calls[0]?.reject(offline))
+    expect(notices()).toContain(said)
+    // Opening a card is not the same as having read it.
+    await openCard()
+    await closeSheet()
+    expect(kept()).toHaveLength(1)
+    await tap('Open card')
+    expect(router.currentRoute.value.query.card).toBe(CARD_ID)
+  })
+
+  async function addAndClose(title: string): Promise<void> {
+    await view.get('section[aria-labelledby] > button').trigger('click')
+    await flushPromises()
+    await view.get('dialog form input').setValue(title)
+    await view.get('dialog form').trigger('submit')
+    await flushPromises()
+  }
+
+  it('keeps an add that fails after the sheet was closed, and tries it again as it was', async () => {
+    const calls = hold(createCard)
+    await visit()
+    await addAndClose('Buy insulin')
+    await closeSheet()
+    await settle(() => calls[0]?.reject(offline))
+    expect(notices()).toContain('Could not add “Buy insulin”.')
+    await tap('Try again')
+    expect(sentIds()).toHaveLength(2)
+    expect(sentIds()[1]).toBe(sentIds()[0])
+    await settle(() => calls[1]?.resolve(makeFullCard({ id: sentIds()[0]!, title: 'Buy insulin' })))
+    expect(kept()).toEqual([])
+  })
+
+  it('keeps an add that fails after the board was left with its form open', async () => {
+    const calls = hold(createCard)
+    await visit()
+    await addAndClose('Buy insulin')
+    await router.push('/projects')
+    await flushPromises()
+    await settle(() => calls[0]?.reject(offline))
+    expect(kept()).toMatchObject([{ kind: 'add', title: 'Buy insulin' }])
+  })
+
+  it('takes a kept add over when its title is typed again, under the same id', async () => {
+    const calls = hold(createCard)
+    await visit()
+    await addAndClose('Buy insulin')
+    await closeSheet()
+    await settle(() => calls[0]?.reject(offline))
+    await addAndClose('Buy insulin')
+    expect(sentIds()[1]).toBe(sentIds()[0])
+    expect(kept()).toEqual([])
+  })
+
+  it('shows what others changed when a move finds the card already there', async () => {
+    vi.mocked(updateCard).mockRejectedValue(conflict)
+    await visit()
+    await openCard()
+    await field('Title').setValue('Mine')
+    theirs({ column_id: 'review', title: 'Theirs', body_md: 'Their notes' })
+    await tap('Move to…')
+    await tap('Review')
+    expect(dialog().get('[role="status"]').text()).toBe('Moved.')
+    expect(alertText()).toContain('This card was changed somewhere else.')
+    expect(alertText()).toContain('Title is now “Theirs”.')
+    expect(alertText()).toContain('Notes were edited.')
+    // The move is what was asked for, so it is nobody else's news.
+    expect(alertText()).not.toContain('Moved to')
+    expect(field('Title').element.value).toBe('Mine')
+  })
+
+  it('shows their notes when typed ones would replace them after a move', async () => {
+    vi.mocked(updateCard).mockRejectedValue(conflict)
+    await visit()
+    await openCard()
+    await typeNotes('My notes')
+    theirs({ column_id: 'review', body_md: 'Their notes' })
+    await tap('Move to…')
+    await tap('Review')
+    await vi.waitFor(() => expect(alertText()).toContain('Their notes'))
+  })
+
+  it('says that the card was moved when a save finds its text already there', async () => {
+    vi.mocked(updateCard).mockRejectedValue(offline)
+    await visit()
+    await openCard()
+    await field('Title').setValue('Sent')
+    theirs({ column_id: 'done', title: 'Sent' })
+    await save()
+    expect(dialog().text()).toContain('Saved.')
+    expect(alertText()).toContain('Moved to Done.')
+  })
+
+  it('says nothing about others when a lost answer brings back only the write', async () => {
+    vi.mocked(updateCard).mockRejectedValue(offline)
+    await visit()
+    await openCard()
+    theirs({ column_id: 'review' })
+    await tap('Move to…')
+    await tap('Review')
+    expect(dialog().text()).toContain('Moved.')
+    expect(alertText()).toBe('')
+  })
+
+  /** Saves “Papa saved”, types more, and discards before the answer. */
+  async function discardDuringSave(): Promise<Call[]> {
+    const calls = hold(updateCard)
+    await visit()
+    await openCard()
+    await field('Title').setValue('Papa saved')
+    await save()
+    await field('Title').setValue('Papa saved and more')
+    await closeAndDiscard()
+    return calls
+  }
+
+  it('closes on Discard while a save is on its way, going back to what was sent', async () => {
+    const calls = await discardDuringSave()
+    expect(isOpen()).toBe(false)
+    theirs({ title: 'Papa saved' })
+    await settle(() => calls[0]?.resolve(makeFullCard({ title: 'Papa saved', version: 2 })))
+    await openCard()
+    expect(field('Title').element.value).toBe('Papa saved')
+    expect(button('Save').attributes('disabled')).toBeDefined()
+  })
+
+  it('still keeps the sent text when that save fails after Discard', async () => {
+    const calls = await discardDuringSave()
+    await settle(() => calls[0]?.reject(offline))
+    expect(kept()).toMatchObject([{ kind: 'save', draft: { title: 'Papa saved' } }])
+  })
+
+  it('says a save failed while it is asking whether to discard', async () => {
+    const calls = hold(updateCard)
+    await visit()
+    await openCard()
+    await field('Title').setValue('Sent')
+    await save()
+    await field('Title').setValue('Sent and more')
+    await closeSheet()
+    await settle(() => calls[0]?.reject(offline))
+    expect(dialog().text()).toContain('Discard unsaved changes?')
+    expect(alertText()).toContain('may not have been saved')
+  })
 })

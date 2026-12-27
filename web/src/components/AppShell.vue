@@ -56,6 +56,8 @@ const TABS: readonly { readonly to: string; readonly label: string; readonly ico
         :is-session-rejected="isSessionRejected"
         @retry="$emit('retry')"
       />
+      <!-- In the header: in sight on every screen, and clear of the tab bar. -->
+      <slot name="notices" />
     </header>
 
     <div
