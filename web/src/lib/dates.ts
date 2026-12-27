@@ -69,6 +69,18 @@ function wallTime(date: Date, timeZone: string): WallTime {
   }
 }
 
+function formatWithTime(
+  date: Date,
+  timeZone: string,
+  options: Intl.DateTimeFormatOptions = {},
+): string {
+  // Newer ICU versions put a narrow no-break space before AM/PM.
+  return format(date, timeZone, { ...options, hour: 'numeric', minute: '2-digit' }).replace(
+    /\u202f/g,
+    ' ',
+  )
+}
+
 /** Numbers calendar days. Both sides are UTC midnights, so DST cannot skew the difference. */
 function dayNumber({ year, month, day }: WallTime): number {
   return Date.UTC(year, month - 1, day) / MS_PER_UTC_DAY
@@ -88,6 +100,21 @@ export function formatDay(instant: Date | string, timeZone: string): string | nu
   const date = toDate(instant)
   if (!date) return null
   return format(date, timeZone, { weekday: 'long', month: 'long', day: 'numeric' })
+}
+
+/**
+ * Start time such as `3:30 PM`, or null if the instant is not a date. A start on another day also
+ * gets its date, so it can't read as today's.
+ */
+export function formatStart(
+  startAt: Date | string,
+  timeZone: string,
+  now: Date = new Date(),
+): string | null {
+  const start = toDate(startAt)
+  if (!start) return null
+  const isToday = dayKey(start, timeZone) === dayKey(now, timeZone)
+  return formatWithTime(start, timeZone, isToday ? {} : { month: 'short', day: 'numeric' })
 }
 
 /**
@@ -115,10 +142,7 @@ export function describeDue(
     day: 'numeric',
     year: dueWall.year === nowWall.year ? undefined : 'numeric',
   })
-  // Newer ICU versions put a narrow no-break space before AM/PM.
-  const time = isDateOnly
-    ? ''
-    : ` ${format(due, timeZone, { hour: 'numeric', minute: '2-digit' }).replace(/\u202f/g, ' ')}`
+  const time = isDateOnly ? '' : ` ${formatWithTime(due, timeZone)}`
 
   function dayLabel(): string {
     if (daysAhead === 0) return `Today${time}`

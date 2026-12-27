@@ -2,7 +2,7 @@
 // One row of the Today list: title, project, badges, a calendar start time and the done state.
 import { computed } from 'vue'
 import CardBadges from '@/components/CardBadges.vue'
-import { dayKey } from '@/lib/dates'
+import { formatStart } from '@/lib/dates'
 import type { TodayCandidate } from '@/api/types'
 
 const props = defineProps<{
@@ -12,22 +12,6 @@ const props = defineProps<{
 }>()
 
 const isDone = computed(() => props.item.done_at !== null || props.item.column_category === 'done')
-
-/** E.g. `3:30 PM`; an event on another day also gets its date, so it can't read as today's. */
-function formatStart(startAt: string, timeZone: string, now: Date): string | null {
-  const start = new Date(startAt)
-  if (Number.isNaN(start.getTime())) return null
-  const isToday = dayKey(start, timeZone) === dayKey(now, timeZone)
-  const label = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    month: isToday ? undefined : 'short',
-    day: isToday ? undefined : 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(start)
-  // Newer ICU versions put a narrow no-break space before AM/PM.
-  return label.replace(/\u202f/g, ' ')
-}
 
 const startTime = computed(() => {
   const { source, start_at: startAt } = props.item

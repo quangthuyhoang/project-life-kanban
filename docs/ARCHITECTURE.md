@@ -272,7 +272,7 @@ web/src/
   api/          client.ts (writes → FastAPI) + generated API and DB types
   stores/       auth · me · projects · serverStatus · today (board · realtime planned)
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow,
-                usePausedReason, useRefreshOnVisible, Realtime subscriptions
+                usePausedReason, useRefreshOnResume, Realtime subscriptions
   lib/          pure helpers: dates (dates/timezones), priority, position midpoints
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView · SettingsView

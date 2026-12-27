@@ -1,7 +1,7 @@
-// Tests for useRefreshOnVisible: refreshing on foreground, ignoring backgrounding, cleaning up.
+// Tests for useRefreshOnResume: refreshing on foreground and reconnect, and cleaning up.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { effectScope } from 'vue'
-import { useRefreshOnVisible } from '@/composables/useRefreshOnVisible'
+import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 
 function setHidden(isHidden: boolean): void {
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(isHidden)
@@ -11,7 +11,7 @@ function setHidden(isHidden: boolean): void {
 function start() {
   const refresh = vi.fn()
   const scope = effectScope()
-  scope.run(() => useRefreshOnVisible(refresh))
+  scope.run(() => useRefreshOnResume(refresh))
   return { scope, refresh }
 }
 
@@ -19,7 +19,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('useRefreshOnVisible', () => {
+describe('useRefreshOnResume', () => {
   it('refreshes each time the page comes back to the foreground, not when it is hidden', () => {
     const { scope, refresh } = start()
     expect(refresh).not.toHaveBeenCalled()
@@ -32,10 +32,22 @@ describe('useRefreshOnVisible', () => {
     scope.stop()
   })
 
+  it('refreshes when the connection returns, unless the page is hidden', () => {
+    const { scope, refresh } = start()
+    const isHidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    window.dispatchEvent(new Event('online'))
+    expect(refresh).toHaveBeenCalledTimes(1)
+    isHidden.mockReturnValue(true)
+    window.dispatchEvent(new Event('online'))
+    expect(refresh).toHaveBeenCalledTimes(1)
+    scope.stop()
+  })
+
   it('stops listening when the scope is disposed', () => {
     const { scope, refresh } = start()
     scope.stop()
     setHidden(false)
+    window.dispatchEvent(new Event('online'))
     expect(refresh).not.toHaveBeenCalled()
   })
 })

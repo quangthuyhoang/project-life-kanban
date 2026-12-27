@@ -6,7 +6,7 @@ import PausedNotice from '@/components/PausedNotice.vue'
 import TodayItem from '@/components/TodayItem.vue'
 import { useNow } from '@/composables/useNow'
 import { usePausedReason } from '@/composables/usePausedReason'
-import { useRefreshOnVisible } from '@/composables/useRefreshOnVisible'
+import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { dayKey, formatDay } from '@/lib/dates'
 import { useMeStore } from '@/stores/me'
@@ -32,7 +32,7 @@ onMounted(() => {
   me.load().catch(() => undefined)
 })
 
-useRefreshOnVisible(refresh)
+useRefreshOnResume(refresh)
 // An app left in the foreground past midnight gets no visibility event.
 watch(todayKey, refresh)
 </script>

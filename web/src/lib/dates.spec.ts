@@ -1,6 +1,13 @@
 // Tests for the date helpers: zones, DST, midnight, the 23:59 rule and bad input.
 import { describe, expect, it } from 'vitest'
-import { browserTimeZone, dayKey, describeDue, formatDay, isValidTimeZone } from '@/lib/dates'
+import {
+  browserTimeZone,
+  dayKey,
+  describeDue,
+  formatDay,
+  formatStart,
+  isValidTimeZone,
+} from '@/lib/dates'
 
 const CHICAGO = 'America/Chicago'
 
@@ -39,6 +46,31 @@ describe('formatDay', () => {
   it('returns null for an invalid date and does not throw for an invalid zone', () => {
     expect(formatDay('', CHICAGO)).toBeNull()
     expect(formatDay(NOW, '')).toContain('December 26')
+  })
+})
+
+describe('formatStart', () => {
+  it('gives only the time for a start today, with a plain space before AM/PM', () => {
+    expect(formatStart('2026-12-26T21:30:00Z', CHICAGO, NOW)).toBe('3:30 PM')
+  })
+
+  it('adds the date for a start on another day', () => {
+    expect(formatStart('2026-12-28T21:30:00Z', CHICAGO, NOW)).toBe('Dec 28, 3:30 PM')
+  })
+
+  it('decides what today is in the zone, not in UTC', () => {
+    const start = '2026-12-27T05:00:00Z'
+    expect(formatStart(start, CHICAGO, NOW)).toBe('11:00 PM')
+    expect(formatStart(start, 'UTC', NOW)).toBe('Dec 27, 5:00 AM')
+  })
+
+  it('returns null for an invalid date', () => {
+    expect(formatStart('not a date', CHICAGO, NOW)).toBeNull()
+  })
+
+  it('falls back to the browser zone for an invalid zone', () => {
+    const start = '2026-12-26T21:30:00Z'
+    expect(formatStart(start, 'Mars/Olympus', NOW)).toBe(formatStart(start, browserTimeZone(), NOW))
   })
 })
 

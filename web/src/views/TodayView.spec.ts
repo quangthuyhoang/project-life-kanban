@@ -139,7 +139,12 @@ describe('TodayView list', () => {
     const view = await mountView(candidate({ due_at: '2026-12-20T18:00:00Z', ...overrides }))
     const row = view.get('li')
     expect(row.get('[data-title]').classes()).toContain('line-through')
-    expect(row.get('[data-done]').text()).toContain('Done')
+    // Screen readers skip aria-hidden content, so the word has to survive without it.
+    expect(row.element.closest('[aria-hidden="true"]')).toBeNull()
+    const announced = document.createElement('div')
+    announced.innerHTML = row.element.outerHTML
+    announced.querySelectorAll('[aria-hidden="true"]').forEach((hidden) => hidden.remove())
+    expect(announced.textContent).toContain('Done')
     expect(row.text()).not.toContain('Overdue')
   })
 
@@ -157,6 +162,11 @@ describe('TodayView list', () => {
   it('adds the date when a calendar card starts on another day', async () => {
     const view = await mountView(candidate({ source: 'gcal', start_at: '2026-12-28T21:30:00Z' }))
     expect(view.get('li time').text()).toBe('Starts Dec 28, 3:30 PM')
+  })
+
+  it('shows no start time for a calendar card that has none', async () => {
+    const view = await mountView(candidate({ source: 'gcal', start_at: null }))
+    expect(view.find('li time').exists()).toBe(false)
   })
 
   it('shows no start time for other cards', async () => {
@@ -185,6 +195,19 @@ describe('TodayView refreshing', () => {
     await flushPromises()
     expect(view.text()).toContain('Sunday, December 27')
     expect(rpc).toHaveBeenCalledTimes(1)
+  })
+
+  it("replaces yesterday's list once the connection returns", async () => {
+    vi.setSystemTime(new Date('2026-12-27T05:59:30Z'))
+    const view = await mountView(candidate({ title: 'Yesterday' }))
+    rpc.mockResolvedValue({ data: null, error: { message: 'offline' } })
+    vi.advanceTimersByTime(NOW_INTERVAL_MS)
+    await flushPromises()
+    expect(titles(view)).toEqual(['Yesterday'])
+    rpc.mockResolvedValue({ data: [candidate({ title: 'Today' })], error: null })
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+    expect(titles(view)).toEqual(['Today'])
   })
 
   it('does not refresh on a tick within the same day', async () => {
