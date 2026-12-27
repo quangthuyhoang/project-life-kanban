@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// "New project": name, template, colour and icon. Keeps what was typed until the sheet is reopened.
+// "New project": name, template, color and icon. Keeps what was typed until the sheet is reopened.
 import { computed, ref, useId, watch } from 'vue'
 import BottomSheet from '@/components/BottomSheet.vue'
 import ProjectFields from '@/components/ProjectFields.vue'

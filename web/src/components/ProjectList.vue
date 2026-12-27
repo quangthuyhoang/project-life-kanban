@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Presentational list of projects; colour is decoration only, the name carries the meaning.
+// Presentational list of projects; color is decoration only, the name carries the meaning.
 import { RouterLink } from 'vue-router'
 import type { ProjectSummary } from '@/stores/projects'
 

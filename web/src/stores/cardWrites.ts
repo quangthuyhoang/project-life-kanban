@@ -1,13 +1,13 @@
 // The board store's write queue: what is shown while a write is on its way, the order writes go
 // out in, which version each one is sent on, and what happens when one fails. Screens don't use
 // this directly: they call the board store's actions.
-import { computed, shallowRef, type ComputedRef, type ShallowRef } from 'vue'
-import { ApiError, apiErrorCode, describeWriteError, UserChangedError } from '@/api/client'
+import { computed, type ComputedRef, type ShallowRef } from 'vue'
+import { ApiError, apiErrorCode, describeWriteError } from '@/api/client'
+import { createWriteQueue } from '@/stores/writeQueue'
 import type { Card } from '@/api/types'
 import type { BoardCard } from '@/stores/board'
 
-/** A save that takes longer than this is pointed out. */
-export const SLOW_SAVE_MS = 1_000
+export { SLOW_SAVE_MS } from '@/stores/writeQueue'
 
 export type WriteResult =
   | { readonly status: 'saved'; readonly card: Card }
@@ -78,30 +78,16 @@ export interface CardWrites {
 }
 
 export function createCardWrites(deps: Dependencies): CardWrites {
-  const pending = shallowRef<readonly PendingWrite[]>([])
-  const slow = shallowRef<ReadonlySet<number>>(new Set())
+  // One write at a time per card (and per column for new cards).
+  const queue = createWriteQueue<PendingWrite>(deps.userId)
+  const { pending } = queue
   // Per card: the version each of our own writes started from, the one it produced, and when the
   // write was made.
   const ownVersions = new Map<string, Map<number, { to: number; key: number }>>()
   const readAt = new Map<string, number>()
-  // One write at a time per card (and per column for new cards), in the order they were made.
-  const queues = new Map<string, Promise<unknown>>()
   let sequence = 0
 
   const tick = (): number => ++sequence
-
-  function enqueue<T>(queue: string, task: () => Promise<T>): Promise<T> {
-    const result = (queues.get(queue) ?? Promise.resolve()).then(task)
-    queues.set(
-      queue,
-      result.catch(() => undefined),
-    )
-    return result
-  }
-
-  function drop(key: number): void {
-    pending.value = pending.value.filter((write) => write.key !== key)
-  }
 
   /** The version to send: `version`, advanced past our own writes made after `since`. */
   function latestOwn(cardId: string, version: number, since: number): number {
@@ -140,40 +126,26 @@ export function createCardWrites(deps: Dependencies): CardWrites {
    * write's change is removed: whatever else landed meanwhile stays.
    */
   function run(
-    queue: string,
+    name: string,
     shown: PendingWrite,
     send: () => Promise<Card>,
     onFailure: (error: unknown) => Promise<WriteResult>,
   ): Promise<WriteResult> {
-    const userId = deps.userId()
-    pending.value = [...pending.value, shown]
-    const timer = setTimeout(() => (slow.value = new Set([...slow.value, shown.key])), SLOW_SAVE_MS)
-    return enqueue(queue, async (): Promise<WriteResult> => {
-      // Queued behind another write, the user may have changed: don't send it as somebody else.
-      if (deps.userId() !== userId) return { status: 'abandoned' }
-      try {
+    return queue.run<WriteResult>(
+      name,
+      shown,
+      async () => {
         const card = await send()
         deps.accept(card)
-        drop(shown.key)
         return { status: 'saved', card }
-      } catch (error) {
-        if (error instanceof UserChangedError) return { status: 'abandoned' }
-        // Read before removing the change, so the card does not flicker if it did land.
-        const result = await onFailure(error)
-        drop(shown.key)
-        return result
-      }
-    }).finally(() => clearTimeout(timer))
+      },
+      onFailure,
+    )
   }
 
   return {
     pending,
-    savingIds: computed(
-      () =>
-        new Set(
-          pending.value.filter((write) => slow.value.has(write.key)).map((write) => write.cardId),
-        ),
-    ),
+    savingIds: computed(() => new Set(queue.slow.value.map((write) => write.cardId))),
     tick,
     now: () => sequence,
     markRead(cardId): void {
@@ -205,8 +177,6 @@ export function createCardWrites(deps: Dependencies): CardWrites {
       )
     },
     hasPending: (cardId) => pending.value.some((write) => write.cardId === cardId),
-    async settled(cardId): Promise<void> {
-      await queues.get(cardId)
-    },
+    settled: queue.settled,
   }
 }

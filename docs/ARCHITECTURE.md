@@ -278,6 +278,7 @@ web/src/
                 card writes are called through the board store's actions, not from screens
   stores/       auth · me · projects · board · projectAdmin (project and column writes) · today
                 · serverStatus (realtime planned)
+                cardWrites and writeQueue are helpers for the write stores, not stores themselves
                 appPinia.ts discards every store but auth and serverStatus when the user changes
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
                 useRefreshOnResume, useCurrentColumn, useIsOverflowing, useCardSheet,
@@ -294,6 +295,7 @@ web/src/
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
                 BottomSheet (shared modal sheet) · CardBadges (due, critical, priority)
                 NewProjectSheet, ProjectSettingsSheet (with ProjectFields) · ColumnsSheet
+                UnsavedNotice, AdminProblems (writes that failed out of sight)
                 PausedNotice · TodayItem
 ```
 
@@ -305,9 +307,9 @@ web/src/
 
 **Card writes** are actions on the board store (`createCard`, `updateCard`, `moveCard`, `completeCard`). The change shows at once as a layer over the server's cards, so a failure removes only that write's change and a refresh can't undo it. Writes to one card are sent one at a time, each on the version the previous one returned; anybody else's change still answers `409`, and the sheet then keeps the typed text and says what changed. A write that sends a `position` reloads the board afterwards, because the server may have renumbered the column. A form's save only follows writes made since it last read the card, so it is never applied over content it has not shown. Requests to the API are abandoned after 20 s (a sleeping home computer never answers); the card is then read again, since the write may have landed. A save slower than a second is marked on the board.
 
-**Project and column writes** are actions on the `projectAdmin` store. Renames, colours, icons and column moves show at once and roll back on failure; creating, archiving, restoring and category changes wait for the server. Writes to one project are sent one at a time. These rows have no `version`, so the server's answer is handed to the board store, which keeps it over any load that started earlier. A change to or from the `done` category asks first and reloads the board.
+**Project and column writes** are actions on the `projectAdmin` store. Renames, colors, icons and column moves show at once and roll back on failure; creating, archiving, restoring and category changes wait for the server. Writes to one project are sent one at a time; card and project writes share that queue (`stores/writeQueue.ts`), which also marks a save slower than a second. A queued column move is worked out from the server's columns when it is sent, so it survives a renumber. A request with no answer may still have landed, so the row is read before anything is said: an update found on the server counts as saved. A create has no client id to look for and is never retried; the list is read again and the user is told to check it. A failure whose sheet or screen has gone stays on the Projects screen and the boards until dismissed. These rows have no `version`, so the server's answer is handed to the board store, which keeps it over any load that started earlier. A change to or from the `done` category asks first and reloads the board.
 
-**Owner controls** are on the Projects screen ("New project", and Restore in the collapsed "Archived" list) and in the board header ("Columns" and "Project settings" sheets). A board of an archived project is read-only: card controls are turned off the same way as while changes are paused, with that as the reason. Project colours are picked from `lib/palette.ts` (at least 3:1 on both themes); a colour from elsewhere is kept until changed. The column names shown for each template mirror the SQL function `create_default_columns`, and a test compares them.
+**Owner controls** are on the Projects screen ("New project", and Restore in the collapsed "Archived" list) and in the board header ("Columns" and "Project settings" sheets). A board of an archived project is read-only: card controls are turned off the same way as while changes are paused, with that as the reason. Project colors are picked from `lib/palette.ts` (at least 3:1 on both themes); a color from elsewhere is kept until changed. The column names shown for each template mirror the SQL function `create_default_columns`, and a test compares them.
 
 **Card notes** are Markdown with raw HTML off, no images, links limited to http, https and mailto, and the output sanitized. `CardNotes.vue` is the only place that uses `v-html`.
 

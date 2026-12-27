@@ -51,6 +51,7 @@ vi.mock('@/api/client', () => ({
 import ProjectsView from '@/views/ProjectsView.vue'
 import { RETRY_DELAYS_MS } from '@/composables/useRefreshOnResume'
 import { useAuthStore } from '@/stores/auth'
+import { useProjectAdminStore } from '@/stores/projectAdmin'
 import { useServerStatusStore } from '@/stores/serverStatus'
 
 const INBOX = {
@@ -320,6 +321,54 @@ describe('ProjectsView archived projects and new ones', () => {
     expect(wrapper.get('dialog [role="alert"]').text()).toContain('not saved')
     expect(wrapper.get<HTMLInputElement>('dialog input[type="text"]').element.value).toBe('Shed')
     expect(push).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the sheet was closed', 'dialog [aria-label="Close"]'],
+    ['the screen was left', null],
+  ])('still tells of a create that fails after %s', async (_, close) => {
+    let fail: (reason: unknown) => void = () => undefined
+    createProject.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    const wrapper = await mountView()
+    await wrapper.get('button[aria-haspopup="dialog"]').trigger('click')
+    await wrapper.get('dialog input[type="text"]').setValue('Shed')
+    await wrapper.get('dialog form').trigger('submit')
+    if (close) await wrapper.get(close).trigger('click')
+    else wrapper.unmount()
+    fail(new Error('boom'))
+    await flushPromises()
+    const [problem] = useProjectAdminStore().problems
+    expect(problem?.message).toContain('Creating “Shed”')
+    if (close) expect(wrapper.get('[role="alert"]').text()).toContain('Creating “Shed”')
+  })
+
+  it('still tells of a restore that fails after the screen was left', async () => {
+    query.result.mockResolvedValue({
+      data: [{ ...OLD, project_members: member('owner') }],
+      error: null,
+    })
+    let fail: (reason: unknown) => void = () => undefined
+    updateProject.mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    const wrapper = await mountView()
+    await wrapper.get('[aria-label="Restore Old shed"]').trigger('click')
+    wrapper.unmount()
+    fail(new Error('boom'))
+    await flushPromises()
+    expect(useProjectAdminStore().problems[0]?.message).toContain('Restoring “Old shed”')
+  })
+
+  it('says a slow restore is still running', async () => {
+    query.result.mockResolvedValue({
+      data: [{ ...OLD, project_members: member('owner') }],
+      error: null,
+    })
+    updateProject.mockReturnValue(new Promise(() => undefined))
+    const wrapper = await mountView()
+    vi.useFakeTimers()
+    await wrapper.get('[aria-label="Restore Old shed"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(wrapper.text()).toContain('Saving changes…')
+    vi.useRealTimers()
   })
 
   it('stays put when the sheet was closed before the project was created', async () => {

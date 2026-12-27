@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Name, colour and icon of a project, shared by "New project" and the project's settings.
+// Name, color and icon of a project, shared by "New project" and the project's settings.
 import { computed, useId } from 'vue'
 import { PALETTE } from '@/lib/palette'
 import { ICON_MAX_LENGTH, ICON_SUGGESTIONS, PROJECT_NAME_MAX_LENGTH } from '@/lib/projectForm'
@@ -10,7 +10,7 @@ const emit = defineEmits<{ 'update:modelValue': [draft: ProjectDraft] }>()
 
 const id = useId()
 
-// A colour chosen elsewhere stays on offer until another is picked, also while trying one out.
+// A color chosen elsewhere stays on offer until another is picked, also while trying one out.
 const initialColor = props.modelValue.color
 const colors = computed(() => {
   const custom = [initialColor, props.modelValue.color].find(
@@ -48,7 +48,7 @@ const INPUT =
     </div>
 
     <fieldset :disabled="isReadOnly">
-      <legend class="mb-1 text-sm font-semibold">Colour</legend>
+      <legend class="mb-1 text-sm font-semibold">Color</legend>
       <div class="grid grid-cols-3 gap-x-2 md:grid-cols-4">
         <label v-for="color in colors" :key="color.value" class="flex min-h-11 items-center gap-2">
           <input

@@ -1,4 +1,4 @@
-// The palette keeps its promise: every colour stands out from every surface it is shown on.
+// The palette keeps its promise: every color stands out from every surface it is shown on.
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_COLOR, PALETTE } from '@/lib/palette'
 
@@ -23,7 +23,7 @@ describe('PALETTE', () => {
     for (const surface of SURFACES) expect(contrast(value, surface)).toBeGreaterThanOrEqual(3)
   })
 
-  it('has 10 to 12 colours with their own names, the database default among them', () => {
+  it('has 10 to 12 colors with their own names, the database default among them', () => {
     expect(PALETTE.length).toBeGreaterThanOrEqual(10)
     expect(PALETTE.length).toBeLessThanOrEqual(12)
     expect(new Set(PALETTE.map((color) => color.name)).size).toBe(PALETTE.length)

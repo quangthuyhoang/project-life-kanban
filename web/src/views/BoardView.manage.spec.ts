@@ -27,6 +27,8 @@ import {
 } from '@/api/client'
 import BoardView from '@/views/BoardView.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useProjectAdminStore } from '@/stores/projectAdmin'
+import { SLOW_SAVE_MS } from '@/stores/writeQueue'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import {
   makeColumn,
@@ -278,6 +280,38 @@ describe('project settings', () => {
     expect(button('Save').attributes('disabled')).toBeDefined()
   })
 
+  it.each([
+    ['closed', true],
+    ['still open', false],
+  ])('keeps a failed save for the next screen, the sheet %s on leaving', async (_, isClosed) => {
+    let fail: (reason: unknown) => void = () => undefined
+    vi.mocked(updateProject).mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    await visit()
+    await tap('Project settings')
+    await nameInput().setValue('Home')
+    await save()
+    if (isClosed) await tap('Close')
+    await router.push('/projects')
+    fail(offline)
+    await flushPromises()
+    expect(useProjectAdminStore().problems.map((problem) => problem.message)).toEqual([
+      'Saving “House”: Could not reach the server, so this may not have been saved.',
+    ])
+  })
+
+  it('says a slow save is still running', async () => {
+    vi.mocked(updateProject).mockReturnValue(new Promise(() => undefined))
+    await visit()
+    await tap('Project settings')
+    await nameInput().setValue('Home')
+    vi.useFakeTimers()
+    await view.get('dialog form').trigger('submit')
+    expect(view.text()).not.toContain('Saving changes…')
+    await vi.advanceTimersByTimeAsync(SLOW_SAVE_MS)
+    expect(view.text()).toContain('Saving changes…')
+    vi.useRealTimers()
+  })
+
   it('says above the board when a save fails after the sheet was closed', async () => {
     let fail: (reason: unknown) => void = () => undefined
     vi.mocked(updateProject).mockReturnValue(new Promise((_, reject) => (fail = reject)))
@@ -291,7 +325,7 @@ describe('project settings', () => {
     expect(alerts().join()).toContain('Could not reach the server')
   })
 
-  it('keeps a colour from outside the palette until another is picked', async () => {
+  it('keeps a color from outside the palette until another is picked', async () => {
     db.tables.projects = [{ ...makeProject({ color: '#123456' }) }]
     await visit()
     await tap('Project settings')
@@ -358,6 +392,33 @@ describe('columns', () => {
     expect(columnNames()).toEqual(['To do', 'Doing', 'Done'])
     expect(sheetOrder()).toContain('Now')
     expect(view.get('ol li:nth-child(2) [role="alert"]').text()).toContain('Could not reach')
+  })
+
+  it('says so in the sheet while a save is slow', async () => {
+    vi.mocked(updateColumn).mockReturnValue(new Promise(() => undefined))
+    await openColumns()
+    vi.useFakeTimers()
+    await button('Move Doing up').trigger('click')
+    await vi.advanceTimersByTimeAsync(SLOW_SAVE_MS)
+    expect(view.get('dialog').text()).toContain('Saving changes…')
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['a rename', () => rename('Now'), 'Renaming “Doing” to “Now”'],
+    ['a move', () => tap('Move Doing up'), 'Moving “Doing”'],
+    ['a category change', () => choose('Category of Doing', 'blocked'), 'Changing the category'],
+  ])('still tells of %s that fails after the sheet was closed', async (_, act, what) => {
+    let fail: (reason: unknown) => void = () => undefined
+    vi.mocked(updateColumn).mockReturnValue(new Promise((_, reject) => (fail = reject)))
+    await openColumns()
+    await act()
+    await tap('Close')
+    fail(offline)
+    await flushPromises()
+    expect(alerts().join()).toContain(what)
+    await tap('Dismiss')
+    expect(alerts()).toEqual([])
   })
 
   it('moves a column up, keeps focus on the button and announces the position', async () => {

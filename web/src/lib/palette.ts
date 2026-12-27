@@ -1,4 +1,4 @@
-// The project colours to choose from. Each is at least 3:1 against the light and the dark
+// The project colors to choose from. Each is at least 3:1 against the light and the dark
 // surfaces a project dot sits on (palette.spec.ts checks).
 
 export interface PaletteColor {

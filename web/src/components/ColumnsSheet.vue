@@ -4,7 +4,6 @@ import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import BottomSheet from '@/components/BottomSheet.vue'
 import { CATEGORY_IDS, COLUMN_CATEGORIES, toColumnCategory } from '@/lib/columnCategories'
 import { COLUMN_NAME_MAX_LENGTH, columnProblemKey, type ColumnArea } from '@/lib/columnForm'
-import { positionBetween } from '@/lib/positions'
 import type { ColumnCategory } from '@/api/types'
 import type { BoardColumn } from '@/stores/board'
 
@@ -12,6 +11,8 @@ const props = defineProps<{
   columns: readonly BoardColumn[]
   cardCounts: ReadonlyMap<string, number>
   pausedReason: string | null
+  /** A save is taking longer than a moment. */
+  isSaving: boolean
   /** Writes on their way and failed ones, by columnProblemKey(). */
   busy: ReadonlySet<string>
   problems: ReadonlyMap<string, string>
@@ -21,7 +22,8 @@ const newName = defineModel<string>('newName', { required: true })
 const newCategory = defineModel<ColumnCategory>('newCategory', { required: true })
 const emit = defineEmits<{
   rename: [columnId: string, name: string]
-  move: [columnId: string, position: number]
+  /** Put the column right after `afterId`, or first. */
+  move: [columnId: string, afterId: string | null]
   categorise: [columnId: string, category: ColumnCategory]
   add: []
 }>()
@@ -90,11 +92,7 @@ function move(column: BoardColumn, index: number, step: -1 | 1): void {
   const target = index + step
   if (isPaused.value || target < 0 || target >= props.columns.length) return
   const others = props.columns.filter((other) => other.id !== column.id)
-  const position = positionBetween(
-    others[target - 1]?.position ?? null,
-    others[target]?.position ?? null,
-  )
-  emit('move', column.id, position)
+  emit('move', column.id, others[target - 1]?.id ?? null)
   announcement.value = `${column.name} moved to position ${target + 1} of ${props.columns.length}.`
   // Moving the row in the page drops focus: put it back on the button that was used.
   nextTick(() => {
@@ -176,6 +174,7 @@ const ERROR = 'text-sm text-danger-text dark:text-danger-text-dark'
       Changes paused: {{ pausedReason }}.
     </p>
     <p role="status" class="sr-only">{{ announcement }}</p>
+    <p v-if="isSaving" role="status" class="mb-2 text-sm">Saving changes…</p>
     <ol ref="list" class="flex flex-col gap-3">
       <li
         v-for="(column, index) in columns"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Project settings: name, colour, icon, and archive (confirmed inside the sheet).
+// Project settings: name, color, icon, and archive (confirmed inside the sheet).
 import { computed, nextTick, ref, useId, useTemplateRef, watch } from 'vue'
 import BottomSheet from '@/components/BottomSheet.vue'
 import ProjectFields from '@/components/ProjectFields.vue'

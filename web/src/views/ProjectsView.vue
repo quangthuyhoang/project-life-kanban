@@ -3,6 +3,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
+import AdminProblems from '@/components/AdminProblems.vue'
 import NewProjectSheet from '@/components/NewProjectSheet.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
 import ProjectList from '@/components/ProjectList.vue'
@@ -30,6 +31,7 @@ const greeting = computed(() => {
 })
 
 const admin = useProjectAdminStore()
+const { isSaving, problems } = storeToRefs(admin)
 const router = useRouter()
 const pausedNoticeId = useId()
 const isAdding = ref(false)
@@ -50,26 +52,34 @@ async function create(body: ProjectCreate): Promise<void> {
   createError.value = ''
   const result = await admin.createProject(body)
   isCreating.value = false
-  if (result.status === 'failed') createError.value = result.message
+  if (result.status === 'failed') {
+    if (isAdding.value) createError.value = result.message
+    else admin.report(`Creating “${body.name}”: ${result.message}`)
+  }
   // Closing the sheet meanwhile means staying here; the list has the new project.
   if (result.status !== 'saved' || !isAdding.value) return
   isAdding.value = false
   await router.push({ name: 'board', params: { projectId: result.saved.id } })
 }
 
-async function restore(projectId: string): Promise<void> {
+async function restore(projectId: string, name: string): Promise<void> {
   if (restoring.value.has(projectId)) return
   restoring.value = new Set([...restoring.value, projectId])
   restoreErrors.value = { ...restoreErrors.value, [projectId]: '' }
   const result = await admin.updateProject(projectId, { archived: false })
   restoring.value = new Set([...restoring.value].filter((id) => id !== projectId))
-  if (result.status === 'failed') {
-    restoreErrors.value = { ...restoreErrors.value, [projectId]: result.message }
-  }
+  if (result.status !== 'failed') return
+  if (isShown) restoreErrors.value = { ...restoreErrors.value, [projectId]: result.message }
+  else admin.report(`Restoring “${name}”: ${result.message}`)
 }
 
-// Left the screen: a create still on its way must not pull the user to its board.
-onBeforeUnmount(() => (isAdding.value = false))
+// Left the screen: a create still on its way must not pull the user to its board, and a failure
+// has to be kept for wherever they are now.
+let isShown = true
+onBeforeUnmount(() => {
+  isAdding.value = false
+  isShown = false
+})
 
 onMounted(() => {
   projects.load().catch(() => undefined)
@@ -93,13 +103,8 @@ useRefreshOnResume(() => projects.load())
   >
     New project
   </button>
-  <p
-    v-if="createError && !isAdding"
-    role="alert"
-    class="mt-2 text-sm text-danger-text dark:text-danger-text-dark"
-  >
-    {{ createError }}
-  </p>
+  <p v-if="isSaving" role="status" class="mt-2 text-sm">Saving changes…</p>
+  <AdminProblems :problems="problems" @dismiss="admin.dismiss" />
 
   <div class="mt-4">
     <p v-if="projectsState.status === 'loading'" role="status">Loading projects…</p>
@@ -133,7 +138,7 @@ useRefreshOnResume(() => projects.load())
               :aria-label="`Restore ${project.name}`"
               :disabled="pausedReason !== null || restoring.has(project.id)"
               :aria-describedby="pausedReason ? pausedNoticeId : undefined"
-              @click="restore(project.id)"
+              @click="restore(project.id, project.name)"
             >
               Restore
             </button>

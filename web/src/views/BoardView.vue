@@ -33,7 +33,7 @@ const me = useMeStore()
 const board = useBoardStore()
 const { state, cardsByColumn, savingIds, unsaved } = storeToRefs(board)
 // The project and columns as shown: with the owner's changes still on their way.
-const { project, columns } = storeToRefs(useProjectAdminStore())
+const { project, columns, isSaving: isSavingSettings } = storeToRefs(useProjectAdminStore())
 const pausedReason = usePausedReason()
 const timezone = useTimezone()
 const now = useNow()
@@ -190,7 +190,9 @@ onMounted(() => {
   <h1 v-else class="text-2xl font-semibold">Board</h1>
   <PausedNotice :id="pausedNoticeId" :reason="pausedReason" />
   <BoardSettings :project-id="projectId" :paused-notice-id="pausedNoticeId" />
-  <p v-if="savingIds.size" role="status" class="mt-1 text-sm">Saving changes…</p>
+  <p v-if="savingIds.size || isSavingSettings" role="status" class="mt-1 text-sm">
+    Saving changes…
+  </p>
   <UnsavedNotice
     v-for="entry in unsaved"
     :key="entry.card.id"

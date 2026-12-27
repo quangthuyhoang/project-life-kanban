@@ -13,11 +13,19 @@ vi.mock('@/api/client', async (original) => ({
   updateColumn: vi.fn(),
 }))
 
-import { ApiError, createColumn, updateColumn, updateProject, UserChangedError } from '@/api/client'
+import {
+  ApiError,
+  createColumn,
+  createProject,
+  updateColumn,
+  updateProject,
+  UserChangedError,
+} from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
-import { useBoardStore } from '@/stores/board'
-import { useProjectAdminStore } from '@/stores/projectAdmin'
+import { READ_TIMEOUT_MS, useBoardStore } from '@/stores/board'
+import { COLUMN_MAY_EXIST, PROJECT_MAY_EXIST, useProjectAdminStore } from '@/stores/projectAdmin'
 import { useProjectsStore } from '@/stores/projects'
+import { SLOW_SAVE_MS } from '@/stores/writeQueue'
 import { makeColumn, makeProject, PROJECT_ID } from '@/stores/board.fixtures'
 import { makeColumnOut, makeProjectOut } from '@/stores/projectAdmin.fixtures'
 import type { FakeRequest, FakeResponse } from '@/stores/board.fixtures'
@@ -64,7 +72,7 @@ beforeEach(async () => {
 })
 
 describe('updating a project', () => {
-  it('shows the name and colour at once and keeps the saved ones', async () => {
+  it('shows the name and color at once and keeps the saved ones', async () => {
     const answer = deferred<ReturnType<typeof makeProjectOut>>()
     vi.mocked(updateProject).mockReturnValue(answer.promise)
     const admin = useProjectAdminStore()
@@ -186,7 +194,7 @@ describe('updating columns', () => {
   it('moves a column at once and rolls it back on failure', async () => {
     const answer = deferred<ReturnType<typeof makeColumnOut>>()
     vi.mocked(updateColumn).mockReturnValue(answer.promise)
-    const done = useProjectAdminStore().updateColumn(PROJECT_ID, 'doing', { position: 0 })
+    const done = useProjectAdminStore().moveColumn(PROJECT_ID, 'doing', null)
     expect(names()).toEqual(['Doing', 'To do', 'Done'])
     answer.reject(offline)
     await done
@@ -220,6 +228,9 @@ describe('updating columns', () => {
     const done = admin.updateColumn(PROJECT_ID, 'doing', { category: 'done' })
     expect(admin.columns.find((column) => column.id === 'doing')?.category).toBe('in_progress')
     db.requests.length = 0
+    db.tables.board_columns = (db.tables.board_columns ?? []).map((column) =>
+      column.id === 'doing' ? { ...column, category: 'done' } : column,
+    )
     answer.resolve(makeColumnOut({ id: 'doing', name: 'Doing', category: 'done' }))
     await done
     expect(admin.columns.find((column) => column.id === 'doing')?.category).toBe('done')
@@ -231,8 +242,10 @@ describe('updating columns', () => {
       makeColumnOut({ id: 'new', name: 'Later', position: 4000 }),
     )
     db.intercept = () => new Promise(() => undefined)
-    await useProjectAdminStore().createColumn(PROJECT_ID, { name: 'Later', category: 'backlog' })
-    expect(names()).toEqual(['To do', 'Doing', 'Done', 'Later'])
+    useProjectAdminStore()
+      .createColumn(PROJECT_ID, { name: 'Later', category: 'backlog' })
+      .catch(() => undefined)
+    await vi.waitFor(() => expect(names()).toEqual(['To do', 'Doing', 'Done', 'Later']))
   })
 
   it.each([
@@ -244,5 +257,282 @@ describe('updating columns', () => {
       category: 'todo',
     })
     expect(result).toEqual({ status: 'failed', message })
+  })
+})
+
+describe('a write that gets no answer', () => {
+  const rename = (name: string) => useProjectAdminStore().updateProject(PROJECT_ID, { name })
+  const serverHas = (project: Parameters<typeof makeProjectOut>[0]): void => {
+    db.tables.projects = [{ ...makeProjectOut(project) }]
+  }
+  const serverColumn = (id: string, changes: object): void => {
+    db.tables.board_columns = (db.tables.board_columns ?? []).map((column) =>
+      column.id === id ? { ...column, ...changes } : column,
+    )
+  }
+  const failed = 'Could not reach the server, so this may not have been saved.'
+
+  it('counts as saved when the server turns out to have the change', async () => {
+    vi.mocked(updateProject).mockImplementation(() => {
+      serverHas({ name: 'Home' })
+      return Promise.reject(offline)
+    })
+    await expect(rename('Home')).resolves.toMatchObject({ status: 'saved' })
+    expect(useProjectAdminStore().project?.name).toBe('Home')
+  })
+
+  it('counts as failed when the server has the old value', async () => {
+    serverHas({})
+    vi.mocked(updateProject).mockRejectedValue(offline)
+    await expect(rename('Home')).resolves.toEqual({ status: 'failed', message: failed })
+    expect(useProjectAdminStore().project?.name).toBe('House')
+  })
+
+  it('keeps showing the change until the server has been read', async () => {
+    vi.mocked(updateProject).mockRejectedValue(offline)
+    serverHas({ name: 'Home' })
+    const release = holdRead('projects')
+    const done = rename('Home')
+    await vi.waitFor(() => expect(updateProject).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(useProjectAdminStore().project?.name).toBe('Home')
+    await release()
+    await done
+    expect(useProjectAdminStore().project?.name).toBe('Home')
+  })
+
+  it('counts as failed when the server cannot be read either', async () => {
+    vi.mocked(updateProject).mockRejectedValue(offline)
+    db.intercept = () => Promise.resolve({ data: null, error: new Error('down'), count: null })
+    await expect(rename('Home')).resolves.toEqual({ status: 'failed', message: failed })
+    expect(useProjectAdminStore().project?.name).toBe('House')
+  })
+
+  it('gives up reading after a while', async () => {
+    vi.useFakeTimers()
+    vi.mocked(updateProject).mockRejectedValue(offline)
+    db.intercept = () => new Promise(() => undefined)
+    const done = rename('Home')
+    await vi.advanceTimersByTimeAsync(READ_TIMEOUT_MS)
+    await expect(done).resolves.toEqual({ status: 'failed', message: failed })
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['name', { name: 'Home' }, { name: 'Home' }],
+    ['color', { color: '#dc2626' }, { color: '#dc2626' }],
+    ['icon', { icon: '🏠' }, { icon: '🏠' }],
+    ['archive', { archived: true }, { archived_at: '2026-12-27T00:00:00Z' }],
+  ])('checks the %s before calling it saved', async (_, changes, after) => {
+    serverHas({})
+    vi.mocked(updateProject).mockRejectedValue(offline)
+    const admin = useProjectAdminStore()
+    await expect(admin.updateProject(PROJECT_ID, changes)).resolves.toMatchObject({
+      status: 'failed',
+    })
+    serverHas(after)
+    await expect(admin.updateProject(PROJECT_ID, changes)).resolves.toMatchObject({
+      status: 'saved',
+    })
+  })
+
+  it.each([
+    ['name', { name: 'Now' }],
+    ['category', { category: 'blocked' as const }],
+  ])('checks a column %s before calling it saved', async (_, changes) => {
+    vi.mocked(updateColumn).mockRejectedValue(offline)
+    const admin = useProjectAdminStore()
+    await expect(admin.updateColumn(PROJECT_ID, 'doing', changes)).resolves.toMatchObject({
+      status: 'failed',
+    })
+    serverColumn('doing', changes)
+    await expect(admin.updateColumn(PROJECT_ID, 'doing', changes)).resolves.toMatchObject({
+      status: 'saved',
+    })
+  })
+
+  it('reads the cards again when a category change turns out to have landed', async () => {
+    vi.mocked(updateColumn).mockImplementation(() => {
+      serverColumn('doing', { category: 'done' })
+      db.requests.length = 0
+      return Promise.reject(offline)
+    })
+    await useProjectAdminStore().updateColumn(PROJECT_ID, 'doing', { category: 'done' })
+    await vi.waitFor(() => expect(db.requests.some((r) => r.table === 'cards')).toBe(true))
+  })
+
+  it('checks a column move before calling it saved', async () => {
+    vi.mocked(updateColumn).mockRejectedValueOnce(offline)
+    const admin = useProjectAdminStore()
+    await expect(admin.moveColumn(PROJECT_ID, 'doing', null)).resolves.toMatchObject({
+      status: 'failed',
+    })
+    expect(names()).toEqual(['To do', 'Doing', 'Done'])
+    vi.mocked(updateColumn).mockImplementationOnce(() => {
+      serverColumn('doing', { position: 0 })
+      return Promise.reject(offline)
+    })
+    await expect(admin.moveColumn(PROJECT_ID, 'doing', null)).resolves.toMatchObject({
+      status: 'saved',
+    })
+    expect(names()).toEqual(['Doing', 'To do', 'Done'])
+  })
+
+  it('never sends a new project twice, reads the list and says to check it', async () => {
+    const projects = useProjectsStore()
+    await projects.load()
+    vi.mocked(createProject).mockImplementation(() => {
+      db.tables.projects = [
+        ...(db.tables.projects ?? []),
+        { ...makeProject({ id: 'new', name: 'Shed' }), project_members: [] },
+      ]
+      return Promise.reject(offline)
+    })
+    const result = await useProjectAdminStore().createProject({ name: 'Shed', template: 'family' })
+    expect(result).toEqual({ status: 'failed', message: PROJECT_MAY_EXIST })
+    expect(createProject).toHaveBeenCalledTimes(1)
+    expect(projects.state).toMatchObject({ data: [{ name: 'House' }, { name: 'Shed' }] })
+  })
+
+  it('never sends a new column twice, reads the board and says to check it', async () => {
+    vi.mocked(createColumn).mockImplementation(() => {
+      db.tables.board_columns = [
+        ...(db.tables.board_columns ?? []),
+        makeColumn({ id: 'new', name: 'Later', position: 4000 }),
+      ]
+      return Promise.reject(offline)
+    })
+    const result = await useProjectAdminStore().createColumn(PROJECT_ID, {
+      name: 'Later',
+      category: 'backlog',
+    })
+    expect(result).toEqual({ status: 'failed', message: COLUMN_MAY_EXIST })
+    expect(createColumn).toHaveBeenCalledTimes(1)
+    expect(names()).toEqual(['To do', 'Doing', 'Done', 'Later'])
+  })
+})
+
+describe('quick moves on a slow server', () => {
+  type Answer = ReturnType<typeof makeColumnOut>
+  const row = (id: string) => (db.tables.board_columns ?? []).find((column) => column.id === id)
+  // A new object each time: the board holds the rows it was given.
+  const set = (id: string, changes: object): void => {
+    db.tables.board_columns = (db.tables.board_columns ?? []).map((column) =>
+      column.id === id ? { ...column, ...changes } : column,
+    )
+  }
+
+  /** Each call waits until answered, then applies the position to the fake database. */
+  function slowServer(): { answer: () => Promise<void>; fail: () => Promise<void> } {
+    const waiting: { yes: () => void; no: () => void }[] = []
+    vi.mocked(updateColumn).mockImplementation((columnId, changes) => {
+      const sent = deferred<Answer>()
+      waiting.push({
+        yes: () => {
+          set(columnId, changes)
+          sent.resolve(makeColumnOut({ ...row(columnId), ...changes, id: columnId }))
+        },
+        no: () => sent.reject(new ApiError(503, 'unhealthy')),
+      })
+      return sent.promise
+    })
+    const next = async (): Promise<{ yes: () => void; no: () => void }> => {
+      await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0))
+      const [first] = waiting.splice(0, 1)
+      if (!first) throw new Error('nothing sent')
+      return first
+    }
+    return {
+      answer: async () => (await next()).yes(),
+      fail: async () => (await next()).no(),
+    }
+  }
+
+  it('shows each move at once and ends in that order', async () => {
+    const server = slowServer()
+    const admin = useProjectAdminStore()
+    const moves = [
+      admin.moveColumn(PROJECT_ID, 'done', 'todo'),
+      admin.moveColumn(PROJECT_ID, 'done', null),
+      admin.moveColumn(PROJECT_ID, 'todo', 'doing'),
+    ]
+    const shown = ['Done', 'Doing', 'To do']
+    expect(names()).toEqual(shown)
+    for (const move of moves) {
+      await server.answer()
+      await move
+      expect(names()).toEqual(shown)
+    }
+  })
+
+  it('works out a queued move from the positions the server renumbered to', async () => {
+    const server = slowServer()
+    const admin = useProjectAdminStore()
+    const first = admin.moveColumn(PROJECT_ID, 'done', 'todo')
+    const second = admin.moveColumn(PROJECT_ID, 'done', null)
+    await vi.waitFor(() => expect(updateColumn).toHaveBeenCalled())
+    // The server renumbers while answering the first one.
+    const [sent] = vi.mocked(updateColumn).mock.calls
+    if (sent) sent[1].position = 2
+    set('todo', { position: 1 })
+    set('doing', { position: 3 })
+    await server.answer()
+    await first
+    expect(names()).toEqual(['Done', 'To do', 'Doing'])
+    await vi.waitFor(() => expect(updateColumn).toHaveBeenCalledTimes(2))
+    expect(updateColumn).toHaveBeenLastCalledWith('done', { position: 1 - 1000 })
+    await server.answer()
+    await second
+    expect(names()).toEqual(['Done', 'To do', 'Doing'])
+  })
+
+  it('places a move among the server columns, not those later moves have shuffled', async () => {
+    slowServer()
+    const admin = useProjectAdminStore()
+    admin.moveColumn(PROJECT_ID, 'done', null).catch(() => undefined)
+    admin.moveColumn(PROJECT_ID, 'doing', 'done').catch(() => undefined)
+    await vi.waitFor(() => expect(updateColumn).toHaveBeenCalled())
+    expect(updateColumn).toHaveBeenCalledWith('done', { position: 0 })
+  })
+
+  it('keeps the order of a later move when an earlier one fails', async () => {
+    const server = slowServer()
+    const admin = useProjectAdminStore()
+    const first = admin.moveColumn(PROJECT_ID, 'doing', null)
+    const second = admin.moveColumn(PROJECT_ID, 'done', 'doing')
+    expect(names()).toEqual(['Doing', 'Done', 'To do'])
+    await server.fail()
+    await first
+    // Done still goes right after Doing, which stayed where it was.
+    expect(names()).toEqual(['To do', 'Doing', 'Done'])
+    await server.answer()
+    await second
+    expect(names()).toEqual(['To do', 'Doing', 'Done'])
+  })
+})
+
+describe('telling the user', () => {
+  it('counts a save as slow only after a moment, and until it is answered', async () => {
+    vi.useFakeTimers()
+    const answer = deferred<ReturnType<typeof makeProjectOut>>()
+    vi.mocked(updateProject).mockReturnValue(answer.promise)
+    const admin = useProjectAdminStore()
+    const done = admin.updateProject(PROJECT_ID, { name: 'Home' })
+    await vi.advanceTimersByTimeAsync(SLOW_SAVE_MS - 1)
+    expect(admin.isSaving).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(admin.isSaving).toBe(true)
+    answer.resolve(makeProjectOut({ name: 'Home' }))
+    await done
+    expect(admin.isSaving).toBe(false)
+    vi.useRealTimers()
+  })
+
+  it('keeps reported problems until they are dismissed', () => {
+    const admin = useProjectAdminStore()
+    admin.report('one')
+    admin.report('two')
+    admin.dismiss(admin.problems[0]?.key ?? 0)
+    expect(admin.problems.map((problem) => problem.message)).toEqual(['two'])
   })
 })
