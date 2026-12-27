@@ -89,15 +89,20 @@ describe('auth store', () => {
     expect(store.isSignedIn).toBe(false)
   })
 
-  it('getAccessToken reads the current session, not a cached value', async () => {
+  it('getCredentials reads the current session, not a cached value', async () => {
     auth.getSession.mockResolvedValue({ data: { session: SESSION }, error: null })
     const store = useAuthStore()
     await store.init()
-    auth.getSession.mockResolvedValue({
-      data: { session: { ...SESSION, access_token: 'new' } },
-      error: null,
-    })
-    expect(await store.getAccessToken()).toBe('new')
+    const next = { access_token: 'new', user: { id: 'u2' } }
+    auth.getSession.mockResolvedValue({ data: { session: next }, error: null })
+    expect(await store.getCredentials()).toEqual({ status: 'ok', token: 'new', userId: 'u2' })
+  })
+
+  it('getCredentials tells a missing session from an unreachable one', async () => {
+    const store = useAuthStore()
+    expect(await store.getCredentials()).toEqual({ status: 'none' })
+    auth.getSession.mockResolvedValue({ data: { session: null }, error: NETWORK_ERROR })
+    expect(await store.getCredentials()).toEqual({ status: 'network' })
   })
 
   it('refreshAccessToken reports ok, invalid and network outcomes', async () => {

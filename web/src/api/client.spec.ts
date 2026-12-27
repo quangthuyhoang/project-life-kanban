@@ -16,7 +16,8 @@ vi.mock('@/lib/supabase', () => ({ supabase: { auth } }))
 vi.mock('@/config', () => ({ config: { apiBaseUrl: 'http://api.test/' } }))
 vi.mock('@/router', () => ({ router: routerMock }))
 
-import { ApiError, apiFetch, getHealth, getMe } from '@/api/client'
+import { ApiError, UserChangedError, apiFetch, getHealth, getMe } from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import type { Me } from '@/api/types'
 
@@ -29,6 +30,32 @@ const ME = {
 } satisfies Me
 const fetchMock = vi.fn<typeof fetch>()
 
+type Listener = (event: string, session: unknown) => void
+
+interface Session {
+  readonly access_token: string
+  readonly user: { readonly id: string }
+}
+
+const sessionOf = (userId: string, token: string): Session => ({
+  access_token: token,
+  user: { id: userId },
+})
+
+/** What supabase-js holds; the auth store only learns of a change through `listener`. */
+let live: Session | null = null
+let listener: Listener = () => undefined
+
+const readLive = (): Promise<unknown> => Promise.resolve({ data: { session: live }, error: null })
+
+/** A forced refresh of the live session that succeeds with a new token. */
+function refreshTo(token: string): void {
+  auth.refreshSession.mockImplementation(() => {
+    live = live && sessionOf(live.user.id, token)
+    return Promise.resolve({ data: { session: live }, error: null })
+  })
+}
+
 function json(status: number, body: unknown = {}): Response {
   return new Response(JSON.stringify(body), { status })
 }
@@ -38,14 +65,16 @@ function tokenOf(call: number): string | null {
   return new Headers(init?.headers).get('Authorization')
 }
 
-beforeEach(() => {
-  vi.clearAllMocks()
+beforeEach(async () => {
+  vi.resetAllMocks()
   vi.stubGlobal('fetch', fetchMock)
   setActivePinia(createPinia())
-  auth.getSession.mockResolvedValue({ data: { session: { access_token: 'live' } }, error: null })
-  auth.onAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } })
+  live = sessionOf('u1', 'live')
+  auth.getSession.mockImplementation(readLive)
+  auth.onAuthStateChange.mockImplementation((next: Listener) => (listener = next))
   auth.signOut.mockResolvedValue({ error: null })
   routerMock.replace.mockResolvedValue(undefined)
+  await useAuthStore().init()
 })
 
 describe('getMe', () => {
@@ -58,10 +87,7 @@ describe('getMe', () => {
 
   it('refreshes once on 401 and retries with the new token without signing out', async () => {
     fetchMock.mockResolvedValueOnce(json(401)).mockResolvedValueOnce(json(200, ME))
-    auth.refreshSession.mockResolvedValue({
-      data: { session: { access_token: 'fresh' } },
-      error: null,
-    })
+    refreshTo('fresh')
     expect(await getMe()).toEqual(ME)
     expect(tokenOf(1)).toBe('Bearer fresh')
     expect(auth.signOut).not.toHaveBeenCalled()
@@ -80,10 +106,7 @@ describe('getMe', () => {
 
   it('stays signed in and marks the server degraded on 401, good refresh, 401', async () => {
     fetchMock.mockResolvedValue(json(401))
-    auth.refreshSession.mockResolvedValue({
-      data: { session: { access_token: 'fresh' } },
-      error: null,
-    })
+    refreshTo('fresh')
     await expect(getMe()).rejects.toMatchObject({ status: 401, isSessionRejected: true })
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(auth.refreshSession).toHaveBeenCalledTimes(1)
@@ -223,5 +246,198 @@ describe('getHealth', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(await result).toBe('offline')
     vi.useRealTimers()
+  })
+})
+
+describe('a request is bound to the user who started it', () => {
+  const identity = (value: unknown): unknown => value
+  const post = (): Promise<unknown> =>
+    apiFetch('/api/cards', { method: 'POST', body: '{}' }, identity)
+
+  /** `userId` takes over, or nobody does. Unheard: the auth store has not been told yet. */
+  function changeUser(userId: string | null, isHeard = true): void {
+    live = userId ? sessionOf(userId, `${userId}-token`) : null
+    if (isHeard) listener(userId ? 'SIGNED_IN' : 'SIGNED_OUT', live)
+  }
+
+  const CHANGES = [
+    ['another user signs in', 'u2', true],
+    ['another user signs in, not yet heard of', 'u2', false],
+    ['the user signs out', null, true],
+    ['the user signs out, not yet heard of', null, false],
+  ] as const
+
+  /** Sets a status and returns a check that nothing has touched it. */
+  function setStatus(status: 'online' | 'offline', isRejected: boolean): () => void {
+    const serverStatus = useServerStatusStore()
+    serverStatus.report(status)
+    serverStatus.setSessionRejected(isRejected)
+    const checkedAt = serverStatus.lastCheckedAt
+    return () => {
+      expect([serverStatus.status, serverStatus.isSessionRejected]).toEqual([status, isRejected])
+      expect(serverStatus.lastCheckedAt).toBe(checkedAt)
+    }
+  }
+
+  async function expectAbandoned(request: Promise<unknown>): Promise<void> {
+    const error: unknown = await request.catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(UserChangedError)
+    expect(error).not.toBeInstanceOf(ApiError)
+    expect(auth.signOut).not.toHaveBeenCalled()
+    expect(routerMock.replace).not.toHaveBeenCalled()
+  }
+
+  describe.each(CHANGES)('when %s', (_, userId, isHeard) => {
+    const change = (): void => changeUser(userId, isHeard)
+
+    it('before the token is read, sends nothing', async () => {
+      const isUntouched = setStatus('online', false)
+      auth.getSession.mockImplementationOnce(() => {
+        change()
+        return readLive()
+      })
+      await expectAbandoned(post())
+      expect(fetchMock).not.toHaveBeenCalled()
+      isUntouched()
+    })
+
+    it('between a 401 and the refresh, neither refreshes nor retries', async () => {
+      const isUntouched = setStatus('online', false)
+      fetchMock.mockImplementation(() => {
+        change()
+        return Promise.resolve(json(401))
+      })
+      await expectAbandoned(post())
+      expect(auth.refreshSession).not.toHaveBeenCalled()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      isUntouched()
+    })
+
+    it.each([
+      ['succeeds', null],
+      ['is rejected', { message: 'bad' }],
+      [
+        'cannot reach Supabase',
+        { __isAuthError: true, name: 'AuthRetryableFetchError', status: 0, message: 'x' },
+      ],
+    ])('during a refresh that %s, does not retry or sign out', async (_, error) => {
+      const isUntouched = setStatus('online', false)
+      fetchMock.mockResolvedValue(json(401))
+      auth.refreshSession.mockImplementation(() => {
+        change()
+        return Promise.resolve({ data: { session: error ? null : live }, error })
+      })
+      await expectAbandoned(post())
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      isUntouched()
+    })
+
+    it('between the refresh and the retry, does not retry', async () => {
+      const isUntouched = setStatus('online', false)
+      fetchMock.mockResolvedValue(json(401))
+      auth.refreshSession.mockImplementation(() => {
+        live = sessionOf('u1', 'fresh')
+        const answer = Promise.resolve({ data: { session: live }, error: null })
+        // Runs after the refresh has answered and before the client carries on.
+        return answer.finally(change)
+      })
+      await expectAbandoned(post())
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      isUntouched()
+    })
+
+    it.each([
+      ['a 503', () => Promise.resolve(json(503))],
+      ['a network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+      ['a 409', () => Promise.resolve(json(409))],
+    ])('before %s arrives, leaves the server status alone', async (_, answer) => {
+      // A 409 would clear a rejected session, the others would change the reachability.
+      const isUntouched = setStatus('online', true)
+      fetchMock.mockImplementation(() => {
+        change()
+        return answer()
+      })
+      await expectAbandoned(post())
+      isUntouched()
+    })
+
+    it('before the retry is rejected, does not mark the session rejected', async () => {
+      const isUntouched = setStatus('online', false)
+      refreshTo('fresh')
+      fetchMock.mockResolvedValueOnce(json(401)).mockImplementationOnce(() => {
+        change()
+        return Promise.resolve(json(401))
+      })
+      await expectAbandoned(post())
+      isUntouched()
+    })
+
+    it('before a success arrives, resolves without touching the server status', async () => {
+      const isUntouched = setStatus('offline', true)
+      fetchMock.mockImplementation(() => {
+        change()
+        return Promise.resolve(json(200, { ok: true }))
+      })
+      expect(await post()).toEqual({ ok: true })
+      isUntouched()
+    })
+  })
+
+  it.each([
+    ['another user signs in', 'u2'],
+    ['the user signs out', null],
+  ])('sends nothing when %s between reading the token and sending', async (_, userId) => {
+    const isUntouched = setStatus('online', false)
+    const read = readLive()
+    // The token read is the old user's, but the store has moved on by the time it is used.
+    auth.getSession.mockImplementationOnce(() => read.finally(() => changeUser(userId)))
+    await expectAbandoned(post())
+    expect(fetchMock).not.toHaveBeenCalled()
+    isUntouched()
+  })
+
+  it('sends nothing when nobody is signed in', async () => {
+    changeUser(null)
+    await expectAbandoned(post())
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reports a network error, not a change, when the session cannot be read offline', async () => {
+    auth.getSession.mockResolvedValue({
+      data: { session: null },
+      error: { __isAuthError: true, name: 'AuthRetryableFetchError', status: 0, message: 'x' },
+    })
+    await expect(post()).rejects.toMatchObject({ name: 'ApiError', status: 0 })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(useServerStatusStore().status).toBe('offline')
+  })
+
+  it('judges a late answer by the store when the session cannot be read', async () => {
+    const isUntouched = setStatus('online', false)
+    fetchMock.mockImplementation(() => {
+      changeUser('u2')
+      auth.getSession.mockResolvedValue({
+        data: { session: null },
+        error: { __isAuthError: true, name: 'AuthRetryableFetchError', status: 0, message: 'x' },
+      })
+      return Promise.resolve(json(503))
+    })
+    await expectAbandoned(post())
+    isUntouched()
+  })
+
+  it('retries once, as usual, when the same user gets a new token meanwhile', async () => {
+    fetchMock
+      .mockImplementationOnce(() => {
+        live = sessionOf('u1', 'rotated')
+        listener('TOKEN_REFRESHED', live)
+        return Promise.resolve(json(401))
+      })
+      .mockResolvedValueOnce(json(200, { ok: true }))
+    refreshTo('fresh')
+    expect(await post()).toEqual({ ok: true })
+    expect(auth.refreshSession).toHaveBeenCalledTimes(1)
+    expect([tokenOf(0), tokenOf(1)]).toEqual(['Bearer live', 'Bearer fresh'])
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST')
   })
 })
