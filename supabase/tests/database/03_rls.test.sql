@@ -2,7 +2,7 @@
 -- Runs in a transaction that is rolled back, so the test data never persists.
 begin;
 
-select plan(37);
+select plan(39);
 
 -- Fixtures: users A and B (the signup trigger creates their profiles and inboxes) --------------
 
@@ -64,6 +64,26 @@ select is(
   'anon and authenticated have no write privilege on any public table'
 );
 
+-- A policy without a grant denies every read, and a grant without a policy is one mistake from a leak.
+select results_eq(
+  $$ select c.relname::text from pg_class c
+     where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+       and has_table_privilege('authenticated', c.oid, 'SELECT')
+     order by 1 $$,
+  $$ select distinct tablename::text from pg_policies
+     where schemaname = 'public' and cmd = 'SELECT' and 'authenticated' = any (roles)
+     order by 1 $$,
+  'authenticated can select exactly the tables that have a read policy'
+);
+
+select is(
+  (select count(*) from pg_class c
+   where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
+     and has_any_column_privilege('anon', c.oid, 'SELECT')),
+  0::bigint,
+  'anon has no read privilege on any public table'
+);
+
 select is(
   (select string_agg(tablename::text, ',' order by tablename::text collate "C")
    from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public'),
@@ -109,7 +129,10 @@ select is((select count(*) from public.cards), 1::bigint, 'A sees A''s card');
 select is((select count(*) from public.project_invites), 1::bigint, 'A (owner) sees A''s invites');
 select is((select count(*) from public.integrations), 1::bigint, 'A (owner) sees A''s integrations');
 select is((select count(*) from public.today_items), 1::bigint, 'A sees A''s today items');
-select is((select count(*) from public.webhook_deliveries), 0::bigint, 'A sees no webhook deliveries');
+select throws_ok(
+  $$ select 1 from public.webhook_deliveries $$,
+  '42501', 'permission denied for table webhook_deliveries', 'A cannot read webhook deliveries'
+);
 
 select throws_ok(
   $$ insert into public.cards (project_id, column_id, title, position, created_by)
@@ -152,9 +175,18 @@ reset role;
 
 set local role anon;
 
-select is((select count(*) from public.projects), 0::bigint, 'anon sees no projects');
-select is((select count(*) from public.cards), 0::bigint, 'anon sees no cards');
-select is((select count(*) from public.profiles), 0::bigint, 'anon sees no profiles');
+select throws_ok(
+  $$ select 1 from public.projects $$,
+  '42501', 'permission denied for table projects', 'anon cannot read projects'
+);
+select throws_ok(
+  $$ select 1 from public.cards $$,
+  '42501', 'permission denied for table cards', 'anon cannot read cards'
+);
+select throws_ok(
+  $$ select 1 from public.profiles $$,
+  '42501', 'permission denied for table profiles', 'anon cannot read profiles'
+);
 
 reset role;
 
