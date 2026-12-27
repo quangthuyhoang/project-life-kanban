@@ -9,6 +9,7 @@ import UpdatePrompt from '@/components/UpdatePrompt.vue'
 import { useServerStatusPolling } from '@/composables/useServerStatusPolling'
 import { useSignOut } from '@/composables/useSignOut'
 import { DEFAULT_REDIRECT, toSafeRedirect } from '@/lib/redirect'
+import FailureCentre from '@/views/FailureCentre.vue'
 import { useMeStore } from '@/stores/me'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import { useAuthStore } from '@/stores/auth'
@@ -75,6 +76,9 @@ function retry(): void {
     @sign-out="signOut"
     @retry="retry"
   >
+    <template #notices>
+      <FailureCentre :key="userId" />
+    </template>
     <!-- Keyed by user, so the screen remounts and loads its data again for a new one. -->
     <RouterView :key="userId" />
   </AppShell>

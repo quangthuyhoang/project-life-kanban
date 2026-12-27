@@ -34,6 +34,8 @@ class ColumnCreate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # Chosen by the client, so that a create it repeats makes one column.
+    id: UUID | None = None
     name: Name
     category: ColumnCategory
     # Null or absent: after the last column.

@@ -11,6 +11,7 @@ vi.mock('@/lib/supabase', () => ({ supabase: { auth: { getSession } } }))
 
 import {
   RETRY_DELAYS_MS,
+  RENEWAL_WAIT_MS,
   TOKEN_LOAD_INTERVAL_MS,
   useRefreshOnResume,
 } from '@/composables/useRefreshOnResume'
@@ -255,5 +256,16 @@ describe('useRefreshOnResume after a failed refresh', () => {
     scope.stop()
     await pass(FIRST_DELAY + SECOND_DELAY)
     expect(refresh).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('useRefreshOnResume and a renewal that gets no answer', () => {
+  it('loads anyway once it has waited long enough', async () => {
+    holdSession()
+    await reconnect()
+    await pass(RENEWAL_WAIT_MS - 1)
+    expect(refresh).not.toHaveBeenCalled()
+    await pass(1)
+    expect(refresh).toHaveBeenCalledTimes(1)
   })
 })

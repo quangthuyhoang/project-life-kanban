@@ -253,6 +253,14 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
       v-if="isAskingDiscard || (!addingTo && detail.status === 'ready' && view === 'card')"
       #footer
     >
+      <!-- Shown with the question too: it must not be answered without knowing a save failed. -->
+      <CardProblem
+        v-if="problem?.area === 'save'"
+        class="mb-2"
+        :problem="problem"
+        :has-typed-text="isDirty"
+        :can-save="cannotEdit === null"
+      />
       <div v-if="isAskingDiscard" role="alertdialog" :aria-labelledby="`${id}-ask`">
         <p :id="`${id}-ask`" class="mb-2 font-semibold">Discard unsaved changes?</p>
         <div class="flex gap-2">
@@ -268,12 +276,6 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
         </div>
       </div>
       <div v-else class="flex flex-col gap-2">
-        <CardProblem
-          v-if="problem?.area === 'save'"
-          :problem="problem"
-          :has-typed-text="isDirty"
-          :can-save="cannotEdit === null"
-        />
         <p role="status" class="text-sm empty:hidden">{{ notice }}</p>
         <button
           type="submit"

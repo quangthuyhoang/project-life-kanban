@@ -4,12 +4,12 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
-import AdminProblems from '@/components/AdminProblems.vue'
 import ColumnsSheet from '@/components/ColumnsSheet.vue'
 import ProjectSettingsSheet from '@/components/ProjectSettingsSheet.vue'
 import { usePausedReason } from '@/composables/usePausedReason'
 import { columnProblemKey, type ColumnArea } from '@/lib/columnForm'
 import { useBoardStore } from '@/stores/board'
+import { useFailuresStore, type FailedWrite, type NewFailure } from '@/stores/failures'
 import { useProjectAdminStore, type AdminResult } from '@/stores/projectAdmin'
 import type { ColumnCategory, ProjectUpdate } from '@/api/types'
 
@@ -18,8 +18,9 @@ const props = defineProps<{ projectId: string; pausedNoticeId: string }>()
 const router = useRouter()
 const board = useBoardStore()
 const admin = useProjectAdminStore()
+const failures = useFailuresStore()
 const { state, cardsByColumn } = storeToRefs(board)
-const { project, columns, isSaving, problems: lateProblems } = storeToRefs(admin)
+const { project, columns, isSaving } = storeToRefs(admin)
 const pausedReason = usePausedReason()
 
 const isOwner = computed(() => state.value.status === 'ready' && state.value.role === 'owner')
@@ -31,8 +32,20 @@ const cardCounts = computed(
 )
 
 const openSheet = ref<'settings' | 'columns' | null>(null)
-const busy = ref<ReadonlySet<string>>(new Set())
-const problems = ref<ReadonlyMap<string, string>>(new Map())
+const running = ref<ReadonlySet<string>>(new Set())
+// A column being added is busy until the store has its answer, however often this board is left.
+const busy = computed<ReadonlySet<string>>(() =>
+  admin.isAddingColumn(id())
+    ? new Set([...running.value, columnProblemKey('new', 'add')])
+    : running.value,
+)
+/** Failures shown next to their controls, and what the app keeps if the controls go. */
+const inSheet = ref<ReadonlyMap<string, { message: string; failure: NewFailure }>>(new Map())
+const problems = computed<ReadonlyMap<string, string>>(
+  () => new Map([...inSheet.value].map(([key, { message }]) => [key, message])),
+)
+/** The project's name when the sheet was opened; it may not be readable when the sheet closes. */
+let openedName = ''
 const newName = ref('')
 const newCategory = ref<ColumnCategory>('todo')
 // Which board a late answer belongs to.
@@ -43,22 +56,39 @@ watch(
   () => {
     session += 1
     openSheet.value = null
-    busy.value = new Set()
-    problems.value = new Map()
+    running.value = new Set()
+    inSheet.value = new Map()
     newName.value = ''
   },
 )
 // Leaving the board: a late answer must not navigate or speak.
 onBeforeUnmount(() => (session += 1))
 watch([isOwner, isArchived], ([owner, archived]) => {
-  if (!owner || archived) openSheet.value = null
+  if (owner && !archived) return
+  // Reloading, or archiving it from here, is expected; anything else is said.
+  const isExpected = state.value.status === 'loading' || running.value.has('archive')
+  if (openSheet.value !== null && !isExpected) sayWhyClosed(archived)
+  openSheet.value = null
 })
 
 /** The loaded project's id; the route's may differ in case. */
-const id = (): string => project.value?.id ?? props.projectId
+function id(): string {
+  return project.value?.id ?? props.projectId
+}
+
+function sayWhyClosed(archived: boolean): void {
+  const reason = archived ? 'the project was archived' : 'you are no longer an owner'
+  const message =
+    `The settings of “${openedName}” were closed because ${reason}. ` +
+    'Anything you had typed there was not saved.'
+  failures.report({ kind: 'project', projectId: id(), message })
+  for (const { failure } of inSheet.value.values()) failures.report(failure)
+  inSheet.value = new Map()
+}
 
 function open(sheet: 'settings' | 'columns'): void {
-  problems.value = new Map()
+  inSheet.value = new Map()
+  openedName = project.value?.name ?? 'Project'
   openSheet.value = sheet
 }
 
@@ -68,29 +98,36 @@ function close(isOpen: boolean): void {
 
 /**
  * Runs one write for a control: no second one while it is on its way, and its failure is shown
- * there. If the control has gone by then, the store keeps it, named by `what`. True when saved and
- * this board is still the one shown.
+ * there. If the control has gone by then, `toFailure` says what the app is to keep instead. True
+ * when saved and this board is still the one shown.
  */
 async function run(
   key: string,
   sheet: 'settings' | 'columns' | null,
-  what: string,
+  toFailure: (reason: string) => NewFailure,
   write: () => Promise<AdminResult<unknown>>,
   { isRepeatable = false } = {},
 ): Promise<boolean> {
   if (!isRepeatable && busy.value.has(key)) return false
   const started = session
-  busy.value = new Set([...busy.value, key])
-  problems.value = new Map([...problems.value].filter(([other]) => other !== key))
+  running.value = new Set([...running.value, key])
+  inSheet.value = new Map([...inSheet.value].filter(([other]) => other !== key))
   const result = await write()
   const isHere = started === session
-  if (isHere) busy.value = new Set([...busy.value].filter((other) => other !== key))
+  if (isHere) running.value = new Set([...running.value].filter((other) => other !== key))
   if (result.status === 'failed') {
+    const failure = toFailure(result.message)
     if (isHere && openSheet.value === sheet) {
-      problems.value = new Map([...problems.value, [key, result.message]])
-    } else admin.report(`${what}: ${result.message}`)
+      inSheet.value = new Map([...inSheet.value, [key, { message: result.message, failure }]])
+    } else failures.report(failure)
   }
   return isHere && result.status === 'saved'
+}
+
+/** A failed change to this project, saying what it was. */
+function failed(what: string, write?: FailedWrite): (reason: string) => NewFailure {
+  const failure = write ?? { kind: 'project' as const, projectId: id() }
+  return (reason) => ({ ...failure, message: `${what}: ${reason}` })
 }
 
 const projectName = (): string => `“${project.value?.name ?? 'Project'}”`
@@ -98,12 +135,18 @@ const columnName = (columnId: string): string =>
   `“${columns.value.find((column) => column.id === columnId)?.name ?? 'Column'}”`
 
 function saveProject(changes: ProjectUpdate): void {
-  const what = `Saving ${projectName()}`
-  run('save', 'settings', what, () => admin.updateProject(id(), changes)).catch(() => undefined)
+  const what =
+    changes.name === undefined
+      ? `Saving ${projectName()}`
+      : `Renaming ${projectName()} to “${changes.name}”`
+  run('save', 'settings', failed(what), () => admin.updateProject(id(), changes)).catch(
+    () => undefined,
+  )
 }
 
 async function archive(): Promise<void> {
-  const isSaved = await run('archive', 'settings', `Archiving ${projectName()}`, () =>
+  const what = failed(`Archiving ${projectName()}`)
+  const isSaved = await run('archive', 'settings', what, () =>
     admin.updateProject(id(), { archived: true }),
   )
   if (!isSaved) return
@@ -112,9 +155,10 @@ async function archive(): Promise<void> {
 }
 
 function restore(): void {
-  run('restore', null, `Restoring ${projectName()}`, () =>
-    admin.updateProject(id(), { archived: false }),
-  ).catch(() => undefined)
+  const what = failed(`Restoring ${projectName()}`)
+  run('restore', null, what, () => admin.updateProject(id(), { archived: false })).catch(
+    () => undefined,
+  )
 }
 
 function changeColumn(
@@ -126,7 +170,7 @@ function changeColumn(
     'name' in changes
       ? `Renaming ${columnName(columnId)} to “${changes.name}”`
       : `Changing the category of ${columnName(columnId)}`
-  run(columnProblemKey(columnId, area), 'columns', what, () =>
+  run(columnProblemKey(columnId, area), 'columns', failed(what), () =>
     admin.updateColumn(id(), columnId, changes),
   ).catch(() => undefined)
 }
@@ -135,7 +179,7 @@ function moveColumn(columnId: string, afterId: string | null): void {
   run(
     columnProblemKey(columnId, 'order'),
     'columns',
-    `Moving ${columnName(columnId)}`,
+    failed(`Moving ${columnName(columnId)}`),
     () => admin.moveColumn(id(), columnId, afterId),
     // Each press is another move; they are sent in turn.
     { isRepeatable: true },
@@ -144,10 +188,16 @@ function moveColumn(columnId: string, afterId: string | null): void {
 
 async function addColumn(): Promise<void> {
   const name = newName.value.trim()
-  const isSaved = await run(columnProblemKey('new', 'add'), 'columns', `Adding “${name}”`, () =>
-    admin.createColumn(id(), { name, category: newCategory.value }),
+  const projectId = id()
+  const body = { name, category: newCategory.value }
+  const write: FailedWrite = { kind: 'new-column', projectId, body }
+  const what = failed(`Adding “${name}”`, write)
+  const isSaved = await run(columnProblemKey('new', 'add'), 'columns', what, () =>
+    admin.createColumn(projectId, body),
   )
-  if (isSaved && newName.value.trim() === name) newName.value = ''
+  if (!isSaved) return
+  failures.resolve(write)
+  if (newName.value.trim() === name) newName.value = ''
 }
 
 const BUTTON = 'min-h-11 rounded-lg border border-neutral-400 px-4 disabled:opacity-50'
@@ -201,7 +251,6 @@ const BUTTON = 'min-h-11 rounded-lg border border-neutral-400 px-4 disabled:opac
       Project settings
     </button>
   </div>
-  <AdminProblems :problems="lateProblems" @dismiss="admin.dismiss" />
 
   <!-- Mounted only while open, so each opening starts from what is there now. -->
   <template v-if="isOwner && project">

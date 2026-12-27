@@ -427,6 +427,18 @@
           "category": {
             "$ref": "#/components/schemas/ColumnCategory"
           },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
           "name": {
             "maxLength": 40,
             "minLength": 1,
@@ -794,6 +806,18 @@
               }
             ],
             "title": "Icon"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
           },
           "name": {
             "maxLength": 80,

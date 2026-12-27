@@ -5,12 +5,11 @@ import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import CardSheet from '@/components/CardSheet.vue'
-import UnsavedNotice from '@/components/UnsavedNotice.vue'
 import { useCardSheet } from '@/composables/useCardSheet'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { useAuthStore } from '@/stores/auth'
-import { useBoardStore, type Unsaved } from '@/stores/board'
+import { useBoardStore } from '@/stores/board'
 
 const props = defineProps<{
   /** The project of a card on the list, or null for any other card. */
@@ -30,7 +29,7 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const board = useBoardStore()
-const { state, unsaved } = storeToRefs(board)
+const { state } = storeToRefs(board)
 const timezone = useTimezone()
 
 const cardId = computed(() => {
@@ -59,7 +58,7 @@ const sheet = useCardSheet({
   addingColumnId: () => null,
   timeZone: () => timezone.value,
 })
-const { detail, problem, notice, isSaving, isDirty, newTitle, addProblems, boardProblem } = sheet
+const { detail, problem, notice, isSaving, isDirty, newTitle, addProblems } = sheet
 const cardSheet = useTemplateRef<InstanceType<typeof CardSheet>>('cardSheet')
 
 watch(
@@ -148,26 +147,9 @@ function mayNavigate(): boolean {
 }
 onBeforeRouteUpdate((to, from) => (to.query.card === from.query.card ? true : mayNavigate()))
 onBeforeRouteLeave(mayNavigate)
-
-function openUnsaved({ card }: Unsaved): void {
-  router.push({ query: { ...route.query, card: card.id } }).catch(() => undefined)
-}
 </script>
 
 <template>
-  <UnsavedNotice
-    v-for="entry in unsaved"
-    :key="entry.card.id"
-    :entry="entry"
-    @open="openUnsaved(entry)"
-    @dismiss="board.dropUnsaved(entry.card.id)"
-  />
-  <div v-if="boardProblem" role="alert" class="mt-2 flex items-start justify-between gap-2">
-    <p class="min-w-0 wrap-anywhere">{{ boardProblem }}</p>
-    <button type="button" class="min-h-11 shrink-0 underline" @click="boardProblem = ''">
-      Dismiss
-    </button>
-  </div>
   <CardSheet
     ref="cardSheet"
     v-model:open="isOpen"

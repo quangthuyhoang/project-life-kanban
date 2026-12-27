@@ -378,37 +378,124 @@ describe('a write that gets no answer', () => {
     expect(names()).toEqual(['Doing', 'To do', 'Done'])
   })
 
-  it('never sends a new project twice, reads the list and says to check it', async () => {
-    const projects = useProjectsStore()
-    await projects.load()
-    vi.mocked(createProject).mockImplementation(() => {
-      db.tables.projects = [
-        ...(db.tables.projects ?? []),
-        { ...makeProject({ id: 'new', name: 'Shed' }), project_members: [] },
-      ]
-      return Promise.reject(offline)
-    })
-    const result = await useProjectAdminStore().createProject({ name: 'Shed', template: 'family' })
-    expect(result).toEqual({ status: 'failed', message: PROJECT_MAY_EXIST })
-    expect(createProject).toHaveBeenCalledTimes(1)
-    expect(projects.state).toMatchObject({ data: [{ name: 'House' }, { name: 'Shed' }] })
+  const sentIds = (send: typeof createProject | typeof createColumn) =>
+    vi.mocked(send).mock.calls.map((call) => Reflect.get(Object(call.at(-1)), 'id'))
+  const shed = { name: 'Shed', template: 'family' } as const
+  const later = { name: 'Later', category: 'backlog' } as const
+
+  /** The server's row for the id that was sent, as if the create had landed. */
+  function landProject(): void {
+    const id = String(sentIds(createProject)[0])
+    db.tables.projects = [
+      ...(db.tables.projects ?? []),
+      { ...makeProject({ id, name: 'Shed' }), project_members: [] },
+    ]
+  }
+
+  it('sends a create again, once, under the same id', async () => {
+    vi.mocked(createProject)
+      .mockRejectedValueOnce(offline)
+      .mockResolvedValueOnce(makeProjectOut({ id: 'new', name: 'Shed' }))
+    const result = await useProjectAdminStore().createProject(shed)
+    expect(result).toMatchObject({ status: 'saved' })
+    const ids = sentIds(createProject)
+    expect(ids).toHaveLength(2)
+    expect(ids[0]).toMatch(/^[0-9a-f-]{36}$/)
+    expect(ids[1]).toBe(ids[0])
   })
 
-  it('never sends a new column twice, reads the board and says to check it', async () => {
-    vi.mocked(createColumn).mockImplementation(() => {
-      db.tables.board_columns = [
-        ...(db.tables.board_columns ?? []),
-        makeColumn({ id: 'new', name: 'Later', position: 4000 }),
-      ]
+  it('does not send a refused create again', async () => {
+    vi.mocked(createProject).mockRejectedValue(new ApiError(403, 'no', { code: 'forbidden' }))
+    await useProjectAdminStore().createProject(shed)
+    expect(createProject).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a project found under its id as saved', async () => {
+    vi.mocked(createProject).mockImplementation(() => {
+      if (vi.mocked(createProject).mock.calls.length === 1) landProject()
       return Promise.reject(offline)
     })
-    const result = await useProjectAdminStore().createColumn(PROJECT_ID, {
-      name: 'Later',
-      category: 'backlog',
+    const projects = useProjectsStore()
+    await projects.load()
+    const result = await useProjectAdminStore().createProject(shed)
+    expect(result).toMatchObject({ status: 'saved', saved: { name: 'Shed' } })
+    expect(createProject).toHaveBeenCalledTimes(2)
+  })
+
+  it('says a project may exist when both sends get no answer, and keeps its id', async () => {
+    vi.mocked(createProject).mockRejectedValue(offline)
+    const admin = useProjectAdminStore()
+    await expect(admin.createProject(shed)).resolves.toEqual({
+      status: 'failed',
+      message: PROJECT_MAY_EXIST,
     })
+    await admin.createProject(shed)
+    await admin.createProject({ ...shed, name: 'Other' })
+    const ids = sentIds(createProject)
+    expect(ids).toHaveLength(6)
+    expect(new Set(ids.slice(0, 4)).size).toBe(1)
+    expect(ids[4]).not.toBe(ids[0])
+  })
+
+  it('still says it may exist when the second send is refused', async () => {
+    vi.mocked(createProject)
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(new ApiError(503, 'busy'))
+    const result = await useProjectAdminStore().createProject(shed)
+    expect(result).toEqual({ status: 'failed', message: PROJECT_MAY_EXIST })
+  })
+
+  it('takes a new id once a create has succeeded, or its id is taken', async () => {
+    const admin = useProjectAdminStore()
+    vi.mocked(createProject).mockResolvedValueOnce(makeProjectOut({ name: 'Shed' }))
+    await admin.createProject(shed)
+    vi.mocked(createProject).mockRejectedValueOnce(
+      new ApiError(409, 'taken', { code: 'id_unavailable' }),
+    )
+    await admin.createProject(shed)
+    vi.mocked(createProject).mockResolvedValueOnce(makeProjectOut({ name: 'Shed' }))
+    await admin.createProject(shed)
+    expect(new Set(sentIds(createProject)).size).toBe(3)
+  })
+
+  it('sends a column again under the same id, and finds one that landed', async () => {
+    vi.mocked(createColumn).mockImplementation(() => {
+      const id = String(sentIds(createColumn)[0])
+      if (vi.mocked(createColumn).mock.calls.length === 1) {
+        db.tables.board_columns = [
+          ...(db.tables.board_columns ?? []),
+          makeColumn({ id, name: 'Later', position: 4000 }),
+        ]
+      }
+      return Promise.reject(offline)
+    })
+    const result = await useProjectAdminStore().createColumn(PROJECT_ID, later)
+    expect(result).toMatchObject({ status: 'saved', saved: { name: 'Later' } })
+    expect(createColumn).toHaveBeenCalledTimes(2)
+    expect(new Set(sentIds(createColumn)).size).toBe(1)
+  })
+
+  it('says a column may have been added only when it cannot be found', async () => {
+    vi.mocked(createColumn).mockRejectedValue(offline)
+    const result = await useProjectAdminStore().createColumn(PROJECT_ID, later)
     expect(result).toEqual({ status: 'failed', message: COLUMN_MAY_EXIST })
-    expect(createColumn).toHaveBeenCalledTimes(1)
-    expect(names()).toEqual(['To do', 'Doing', 'Done', 'Later'])
+    expect(createColumn).toHaveBeenCalledTimes(2)
+  })
+
+  it('knows of a create that is still on its way', async () => {
+    let answer: (saved: ReturnType<typeof makeProjectOut>) => void = () => undefined
+    vi.mocked(createProject).mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    vi.mocked(createColumn).mockReturnValue(new Promise(() => undefined))
+    const admin = useProjectAdminStore()
+    const done = admin.createProject(shed)
+    expect(admin.isCreatingProject).toBe(true)
+    expect(admin.isAddingColumn(PROJECT_ID)).toBe(false)
+    admin.createColumn(PROJECT_ID, later).catch(() => undefined)
+    expect(admin.isAddingColumn(PROJECT_ID)).toBe(true)
+    await vi.waitFor(() => expect(createProject).toHaveBeenCalled())
+    answer(makeProjectOut({ name: 'Shed' }))
+    await done
+    expect(admin.isCreatingProject).toBe(false)
   })
 })
 
@@ -526,13 +613,5 @@ describe('telling the user', () => {
     await done
     expect(admin.isSaving).toBe(false)
     vi.useRealTimers()
-  })
-
-  it('keeps reported problems until they are dismissed', () => {
-    const admin = useProjectAdminStore()
-    admin.report('one')
-    admin.report('two')
-    admin.dismiss(admin.problems[0]?.key ?? 0)
-    expect(admin.problems.map((problem) => problem.message)).toEqual(['two'])
   })
 })

@@ -1,10 +1,14 @@
 // Calls `refresh` when the page returns to the foreground, the connection comes back or the user's
 // token is renewed, and tries a failed one again, until the scope is disposed.
 import { onScopeDispose, watch } from 'vue'
+import { within } from '@/lib/timeout'
 import { useAuthStore } from '@/stores/auth'
 
 /** Waits before trying a failed refresh again; longer than postgrest-js's own retries (~7 s). */
 export const RETRY_DELAYS_MS: readonly number[] = [10_000, 30_000]
+
+/** A token renewal that takes longer than this is not waited for before loading. */
+export const RENEWAL_WAIT_MS = 5_000
 
 /** A renewed token starts a load at most this often; real ones are about an hour apart. */
 export const TOKEN_LOAD_INTERVAL_MS = 60_000
@@ -40,7 +44,7 @@ export function useRefreshOnResume(refresh: () => Promise<boolean>): void {
     const userId = auth.user?.id
     // Renews an expired token before loading. The load that the change of token starts supersedes
     // this one, so everything is not loaded twice.
-    await auth.getCredentials().catch(() => undefined)
+    await within(RENEWAL_WAIT_MS, auth.getCredentials()).catch(() => undefined)
     if (run !== latestRun || document.hidden || auth.user?.id !== userId) return
     await attempt(0)
   }

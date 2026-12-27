@@ -15,7 +15,6 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { VueDraggable } from 'vue-draggable-plus'
-import AdminProblems from '@/components/AdminProblems.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
 import TodayCardSheet from '@/components/TodayCardSheet.vue'
 import TodayItem from '@/components/TodayItem.vue'
@@ -193,7 +192,21 @@ function isMouseOffHandle(event: Event): boolean {
         v-if="problems.length > 0"
         class="pointer-events-auto max-h-40 w-full max-w-md overflow-y-auto rounded-lg border border-neutral-400 bg-white px-3 pb-2 shadow-lg dark:bg-neutral-800"
       >
-        <AdminProblems :problems="problems" @dismiss="today.dismissProblem" />
+        <div
+          v-for="entry in problems"
+          :key="entry.key"
+          role="alert"
+          class="mt-2 flex items-start justify-between gap-2"
+        >
+          <p class="min-w-0 wrap-anywhere">{{ entry.message }}</p>
+          <button
+            type="button"
+            class="min-h-11 shrink-0 underline"
+            @click="today.dismissProblem(entry.key)"
+          >
+            Dismiss
+          </button>
+        </div>
       </div>
     </UndoToast>
     <p role="status" class="sr-only">{{ announcement }}</p>

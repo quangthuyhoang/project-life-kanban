@@ -13,7 +13,6 @@ import { storeToRefs } from 'pinia'
 import CardSheet from '@/components/CardSheet.vue'
 import KanbanColumn from '@/components/KanbanColumn.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
-import UnsavedNotice from '@/components/UnsavedNotice.vue'
 import { useCardSheet } from '@/composables/useCardSheet'
 import { useCurrentColumn } from '@/composables/useCurrentColumn'
 import { useNow } from '@/composables/useNow'
@@ -22,7 +21,7 @@ import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { roleAllows } from '@/lib/permissions'
 import { useAuthStore } from '@/stores/auth'
-import { useBoardStore, type Unsaved } from '@/stores/board'
+import { useBoardStore } from '@/stores/board'
 import { useMeStore } from '@/stores/me'
 import { useProjectAdminStore } from '@/stores/projectAdmin'
 import BoardSettings from '@/views/BoardSettings.vue'
@@ -31,7 +30,7 @@ const props = defineProps<{ projectId: string }>()
 
 const me = useMeStore()
 const board = useBoardStore()
-const { state, cardsByColumn, savingIds, unsaved } = storeToRefs(board)
+const { state, cardsByColumn, savingIds } = storeToRefs(board)
 // The project and columns as shown: with the owner's changes still on their way.
 const { project, columns, isSaving: isSavingSettings } = storeToRefs(useProjectAdminStore())
 const pausedReason = usePausedReason()
@@ -68,7 +67,7 @@ const sheet = useCardSheet({
   addingColumnId: () => addingColumnId.value,
   timeZone: () => timezone.value,
 })
-const { detail, problem, notice, isSaving, isDirty, newTitle, addProblems, boardProblem } = sheet
+const { detail, problem, notice, isSaving, isDirty, newTitle, addProblems } = sheet
 const cardSheet = useTemplateRef<InstanceType<typeof CardSheet>>('cardSheet')
 
 // The card waits for the board's columns and role before it shows. A board that has since gone
@@ -119,10 +118,6 @@ function retrySheet(): void {
   sheet.retry()
 }
 
-function openUnsaved({ projectId, card }: Unsaved): void {
-  router.push({ path: `/projects/${projectId}`, query: { card: card.id } }).catch(() => undefined)
-}
-
 // Back, or leaving the board, is one more way of closing the sheet.
 function mayNavigate(): boolean {
   if (!isSheetOpen.value || !auth.isSignedIn) return true
@@ -146,10 +141,7 @@ function loadBoard(): void {
 watch(() => props.projectId, loadBoard, { immediate: true })
 watch(
   () => props.projectId,
-  () => {
-    addingColumnId.value = null
-    boardProblem.value = ''
-  },
+  () => (addingColumnId.value = null),
 )
 useRefreshOnResume(() => board.load(props.projectId))
 
@@ -193,20 +185,6 @@ onMounted(() => {
   <p v-if="savingIds.size || isSavingSettings" role="status" class="mt-1 text-sm">
     Saving changes…
   </p>
-  <UnsavedNotice
-    v-for="entry in unsaved"
-    :key="entry.card.id"
-    :entry="entry"
-    @open="openUnsaved(entry)"
-    @dismiss="board.dropUnsaved(entry.card.id)"
-  />
-  <div v-if="boardProblem" role="alert" class="mt-2 flex items-start justify-between gap-2">
-    <p class="min-w-0 wrap-anywhere">{{ boardProblem }}</p>
-    <button type="button" class="min-h-11 shrink-0 underline" @click="boardProblem = ''">
-      Dismiss
-    </button>
-  </div>
-
   <!--
     The minimum keeps the card lists usable when the heading and banner leave little room: `main`
     then scrolls to make up the difference. 18rem is the column buttons, a two-line column heading

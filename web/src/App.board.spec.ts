@@ -26,6 +26,8 @@ vi.mock('@/api/client', () => ({
 import App from '@/App.vue'
 import AppShell from '@/components/AppShell.vue'
 import { createAppRouter } from '@/router'
+import { createAppPinia } from '@/stores/appPinia'
+import { useFailuresStore } from '@/stores/failures'
 import { makeCard, makeColumn, makeProject, PROJECT_ID } from '@/stores/board.fixtures'
 
 const BOARD_PATH = `/projects/${PROJECT_ID}`
@@ -73,6 +75,39 @@ describe('board route', () => {
     const { router, wrapper } = await visit(BOARD_PATH)
     expect(router.currentRoute.value.name).toBe('sign-in')
     expect(router.currentRoute.value.query.redirect).toBe(BOARD_PATH)
+    wrapper.unmount()
+  })
+})
+
+describe('what was not saved', () => {
+  it('is said by the shell on every signed-in screen, and dropped with the user', async () => {
+    const pinia = createAppPinia()
+    setActivePinia(pinia)
+    signIn(true)
+    const router = createAppRouter(createMemoryHistory())
+    // Pinia first, as in main.ts: its plugin must see the auth store being made.
+    const wrapper = mount(App, { global: { plugins: [pinia, router] } })
+    await router.push(BOARD_PATH)
+    await flushPromises()
+    useFailuresStore().report({
+      kind: 'card',
+      projectId: PROJECT_ID,
+      cardId: 'c1',
+      message: 'Could not complete “Water”.',
+    })
+    for (const path of ['/today', '/projects', '/settings', BOARD_PATH]) {
+      await router.push(path)
+      await flushPromises()
+      const notices = wrapper.findAll('header section[aria-label="Not saved"]')
+      expect(notices).toHaveLength(1)
+      expect(notices[0]?.text()).toContain('Could not complete “Water”.')
+    }
+
+    const onAuth = auth.onAuthStateChange.mock.calls.at(-1)?.[0]
+    onAuth('SIGNED_IN', { access_token: 't2', user: { id: 'u2', email: 'c@d.co' } })
+    await flushPromises()
+    expect(useFailuresStore().list).toEqual([])
+    expect(wrapper.text()).not.toContain('Could not complete')
     wrapper.unmount()
   })
 })
