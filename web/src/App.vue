@@ -46,6 +46,8 @@ function retry(): void {
     :avatar-url="avatarUrl"
     :server-status="effectiveStatus"
     :is-session-rejected="isSessionRejected"
+    :is-full-height="route.meta.isFullHeight === true"
+    :parent-tab="route.meta.parentTab"
     @sign-out="signOut"
     @retry="retry"
   >
