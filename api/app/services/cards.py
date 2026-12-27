@@ -144,6 +144,53 @@ async def complete_card(
     )
 
 
+async def apply_done_change(
+    session: AsyncSession,
+    *,
+    column_id: UUID,
+    was_done: bool,
+    is_done: bool,
+    user_id: UUID,
+    origin: EventOrigin,
+) -> None:
+    """Complete or reopen a column's cards when the column itself becomes, or stops being, done.
+
+    The caller must hold the project lock and have authorised the column change.
+    """
+    completion = _completion_change(was_done, is_done)
+    if completion is None:
+        return
+    kind, completed_at = completion
+    query = (
+        select(Card)
+        .where(Card.column_id == column_id)
+        .order_by(Card.position, Card.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    for card in await session.scalars(query):
+        record_card_event(
+            session,
+            card_id=card.id,
+            project_id=card.project_id,
+            actor_id=user_id,
+            origin=origin,
+            kind=kind,
+            changes={"completed_at": (card.completed_at, completed_at)},
+        )
+        card.completed_at = completed_at
+    await session.flush()
+
+
+def _completion_change(was_done: bool, is_done: bool) -> tuple[EventKind, datetime | None] | None:
+    """The event and new completed_at for a card crossing the done boundary; None if it doesn't."""
+    if was_done == is_done:
+        return None
+    if is_done:
+        return EventKind.COMPLETED, datetime.now(UTC)
+    return EventKind.REOPENED, None
+
+
 async def _apply(
     session: AsyncSession,
     card: Card,
@@ -158,9 +205,9 @@ async def _apply(
     was_done = source.category == ColumnCategory.DONE
     is_done = target.category == ColumnCategory.DONE
     move_kind = EventKind.MOVED
-    if was_done != is_done:
-        move_kind = EventKind.COMPLETED if is_done else EventKind.REOPENED
-        changes["completed_at"] = datetime.now(UTC) if is_done else None
+    completion = _completion_change(was_done, is_done)
+    if completion is not None:
+        move_kind, changes["completed_at"] = completion
 
     diff = {name: (getattr(card, name), value) for name, value in changes.items()}
     edits = {n: d for n, d in diff.items() if n not in (*MOVE_FIELDS, "completed_at")}

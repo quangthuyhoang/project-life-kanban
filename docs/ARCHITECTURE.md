@@ -303,7 +303,7 @@ api/app/
   errors.py        domain errors raised by services (routers/errors.py maps them)
   models/          SQLAlchemy models (mirror SQL migrations)
   schemas/         Pydantic request/response models
-  services/        projects · cards · today · invites · comments   ← all business logic
+  services/        projects · columns · cards · today · invites · comments   ← all business logic
   routers/         thin REST layers over services
   mcp/server.py    MCP tools → services
   integrations/github/
@@ -314,7 +314,9 @@ supabase/tests/    pgTAP (`supabase test db`): schema, signup defaults, RLS, tod
 api/Dockerfile     same image runs at home now, on Fly.io later
 ```
 
-**Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). Every card write locks the project row (`FOR NO KEY UPDATE`), then the card (`FOR UPDATE`), then compares `version`. That order serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first. Account deletion locks the profile before the project, so it can deadlock with a card write (Postgres aborts one side, nothing is corrupted); whatever deletes accounts must retry on `40P01`. After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
+**Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). Every card, project and column write locks the project row (`FOR NO KEY UPDATE`), then the card (`FOR UPDATE`), then compares `version`. That order serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first. Account deletion locks the profile before the project, so it can deadlock with a card write (Postgres aborts one side, nothing is corrupted); whatever deletes accounts must retry on `40P01`. After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
+
+**Archived projects** are read-only. `lock_project` enforces it for every board write (409 `project_archived`); only the project PATCH opts out, and only to unarchive. **Projects and columns** have no `version`: the last write wins. They write no `card_events`, except that moving a column into or out of the `done` category completes or reopens its cards in the same transaction. A project always keeps one `done` and one other column (`needs_done_column`, `needs_open_column`). A column's `slug` is set at creation and never changes.
 
 **Errors.** Domain errors map to 404 (missing, or caller not a member), 403, 409 and 422 with the body `{"detail": {"code": "<snake_case>", "message": "<safe text>"}}`; `version_conflict` also carries `current_version`. Request-shape errors keep FastAPI's own 422 body, where `detail` is a list.
 

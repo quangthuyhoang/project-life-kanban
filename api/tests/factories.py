@@ -1,10 +1,15 @@
-"""Builds users, projects and cards in the local database for tests. Nothing here commits."""
+"""Builds users, projects and cards in the local database for tests.
+
+Only `committed_board` commits, and it removes what it made.
+"""
 
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.board_column import BoardColumn
 from app.models.card import Card, CardEvent
@@ -60,6 +65,24 @@ async def make_board(session: AsyncSession) -> Board:
     )
     rows = await session.scalars(select(BoardColumn).where(BoardColumn.project_id == project.id))
     return Board(project.id, users, outsider, {column.slug: column.id for column in rows})
+
+
+@asynccontextmanager
+async def committed_board(sessions: async_sessionmaker[AsyncSession]) -> AsyncIterator[Board]:
+    """A board other connections can see, removed afterwards even when the test fails."""
+    async with sessions.begin() as session:
+        board = await make_board(session)
+    try:
+        yield board
+    finally:
+        async with sessions.begin() as session:
+            # The project goes first: its sole owner cannot be deleted while it has members.
+            await session.execute(
+                text("delete from public.projects where id = :id"), {"id": board.project_id}
+            )
+            await session.execute(
+                text("delete from auth.users where id = any(:ids)"), {"ids": board.user_ids}
+            )
 
 
 async def make_card(
