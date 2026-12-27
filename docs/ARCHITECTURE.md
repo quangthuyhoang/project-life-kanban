@@ -300,6 +300,7 @@ api/app/
   db.py            SQLAlchemy 2.0 async engine/session
   auth.py          verify Supabase JWT (JWKS) → CurrentUser
   permissions.py   role checks (single source of truth)
+  errors.py        domain errors raised by services (routers/errors.py maps them)
   models/          SQLAlchemy models (mirror SQL migrations)
   schemas/         Pydantic request/response models
   services/        projects · cards · today · invites · comments   ← all business logic
@@ -312,6 +313,10 @@ api/tests/         pytest: services, permissions per role, issue mapping
 supabase/tests/    pgTAP (`supabase test db`): schema, signup defaults, RLS, today_candidates
 api/Dockerfile     same image runs at home now, on Fly.io later
 ```
+
+**Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). Every card write locks the project row (`FOR NO KEY UPDATE`), then the card (`FOR UPDATE`), then compares `version`. That order serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first.
+
+**Errors.** Domain errors map to 404 (missing, or caller not a member), 403, 409 and 422 with the body `{"detail": {"code": "<snake_case>", "message": "<safe text>"}}`; `version_conflict` also carries `current_version`. Request-shape errors keep FastAPI's own 422 body, where `detail` is a list.
 
 The worker runs **in-process** as an asyncio task. That's fine for one machine, and `SKIP LOCKED` keeps it safe if we ever run two.
 
