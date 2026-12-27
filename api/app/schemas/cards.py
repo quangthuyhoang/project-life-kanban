@@ -21,7 +21,7 @@ from app.models.enums import CardSource
 TITLE_MAX_LENGTH = 200
 
 
-def _storable_text(value: str) -> str:
+def storable_text(value: str) -> str:
     """Postgres text cannot hold NUL or unpaired surrogates."""
     if "\x00" in value or any("\ud800" <= char <= "\udfff" for char in value):
         raise ValueError("contains characters that cannot be stored")
@@ -40,11 +40,11 @@ def _omit_default(schema: JsonDict) -> None:
     schema.pop("default", None)
 
 
-Text = Annotated[str, AfterValidator(_storable_text)]
+Text = Annotated[str, AfterValidator(storable_text)]
 Title = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=TITLE_MAX_LENGTH),
-    AfterValidator(_storable_text),
+    AfterValidator(storable_text),
 ]
 Priority = Annotated[int, Field(ge=0, le=3)]
 Position = Annotated[float, Field(allow_inf_nan=False)]

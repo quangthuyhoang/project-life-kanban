@@ -19,6 +19,7 @@ from app.schemas.cards import CardCreate, CardUpdate
 from app.services.card_order import end_position, renumber_if_crowded
 from app.services.events import record_card_event
 from app.services.locks import lock_project
+from app.services.today_marks import clear_done_marks
 
 MOVE_FIELDS = ("column_id", "position")
 
@@ -78,7 +79,7 @@ async def update_card(
     data: CardUpdate,
 ) -> Card:
     """Edit and/or move a card; only fields set on `data` can change."""
-    card, role = await _lock_card(session, card_id, user_id)
+    card, role = await lock_card(session, card_id, user_id)
     require(role, Action.EDIT_CARD, Action.MOVE_CARD, Action.MOVE_OUT_OF_APPROVAL, resource="card")
 
     source = await _current_column(session, card)
@@ -120,7 +121,7 @@ async def complete_card(
     session: AsyncSession, *, user_id: UUID, origin: EventOrigin, card_id: UUID, version: int
 ) -> Card:
     """Move a card to the end of the first done column; a completed card is left as it is."""
-    card, role = await _lock_card(session, card_id, user_id)
+    card, role = await lock_card(session, card_id, user_id)
     source = await _current_column(session, card)
     if source.category == ColumnCategory.DONE:
         # Whatever the version: repeating a completion (e.g. a retry) must succeed.
@@ -169,6 +170,8 @@ async def _apply(
     for name, value in changes.items():
         setattr(card, name, value)
     await session.flush()
+    if move_kind == EventKind.REOPENED:
+        await clear_done_marks(session, [card.id])
     for kind, event_changes in ((EventKind.UPDATED, edits), (move_kind, moves)):
         if event_changes:
             record_card_event(
@@ -188,9 +191,7 @@ async def _apply(
     return card
 
 
-async def _lock_card(
-    session: AsyncSession, card_id: UUID, user_id: UUID
-) -> tuple[Card, MemberRole]:
+async def lock_card(session: AsyncSession, card_id: UUID, user_id: UUID) -> tuple[Card, MemberRole]:
     """Lock the card's project and then the card; NotFoundError for non-members."""
     not_found = NotFoundError("card not found")
     project_id = await session.scalar(select(Card.project_id).where(Card.id == card_id))

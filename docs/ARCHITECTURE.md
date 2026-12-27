@@ -156,9 +156,13 @@ All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UT
 4. `critical` cards in U's inbox column
 5. `in_progress` cards assigned to U
 
+Left out: cards of archived projects, and cards U pinned to a later day than D (unless U also pinned them to D). That is how "move to tomorrow" works for cards the other rules would bring back.
+
 **Order:** U's manual `rank` for D first. Unranked cards follow, sorted by critical → due time → priority.
 
 **Implementation:** a Postgres function `today_candidates(day)` (security invoker, so RLS applies). The PWA calls it directly through Supabase; the MCP `get_today` tool calls the same function.
+
+**Writes** (`/api/today/items`) only ever touch the caller's own list. Pinning, ranking and unpinning need only project membership and write no `card_events`. *Done* completes the card with the usual role rules and sets the pin's `done_at` in one transaction; reopening a card clears `done_at` on everyone's pins. *Tomorrow* moves the pin to the next day and, if the card is due on or before D and the caller may edit it, moves the due date to that day at the same local time (a time the clocks skip is shifted by an hour, staying on that day).
 
 **Phone gestures:** drag to reorder · swipe right = done · swipe left = move to tomorrow · tap = card sheet.
 
@@ -303,7 +307,7 @@ api/app/
   errors.py        domain errors raised by services (routers/errors.py maps them)
   models/          SQLAlchemy models (mirror SQL migrations)
   schemas/         Pydantic request/response models
-  services/        projects · cards · today · invites · comments   ← all business logic
+  services/        projects · cards · today (+ today_marks) · invites · comments   ← all business logic
   routers/         thin REST layers over services
   mcp/server.py    MCP tools → services
   integrations/github/
@@ -314,7 +318,7 @@ supabase/tests/    pgTAP (`supabase test db`): schema, signup defaults, RLS, tod
 api/Dockerfile     same image runs at home now, on Fly.io later
 ```
 
-**Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). Every card write locks the project row (`FOR NO KEY UPDATE`), then the card (`FOR UPDATE`), then compares `version`. That order serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first. Account deletion locks the profile before the project, so it can deadlock with a card write (Postgres aborts one side, nothing is corrupted); whatever deletes accounts must retry on `40P01`. After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
+**Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). Every card write locks the project row (`FOR NO KEY UPDATE`), then the card (`FOR UPDATE`), then compares `version`. That order serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first. Account deletion locks the profile before the project, so it can deadlock with a card write (Postgres aborts one side, nothing is corrupted); whatever deletes accounts must retry on `40P01`. Comments take the project lock too. Today pins don't (they are private rows), except when *done* or *tomorrow* changes the card, which goes through the card service and locks before any pin is written. After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
 
 **Errors.** Domain errors map to 404 (missing, or caller not a member), 403, 409 and 422 with the body `{"detail": {"code": "<snake_case>", "message": "<safe text>"}}`; `version_conflict` also carries `current_version`. Request-shape errors keep FastAPI's own 422 body, where `detail` is a list.
 
