@@ -8,6 +8,7 @@ import CardAddForm from '@/components/CardAddForm.vue'
 import CardFields from '@/components/CardFields.vue'
 import CardMoveList from '@/components/CardMoveList.vue'
 import CardProblem from '@/components/CardProblem.vue'
+import CardReorder from '@/components/CardReorder.vue'
 import DiscardQuestion from '@/components/DiscardQuestion.vue'
 import TodayPinButton from '@/components/TodayPinButton.vue'
 import { useCardThread } from '@/composables/useCardThread'
@@ -191,6 +192,13 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
         :project-id="detail.card.project_id"
         :title="detail.card.title"
         :event-start-at="detail.card.source === 'gcal' ? detail.card.start_at : null"
+        :paused-reason="pausedReason"
+      />
+      <CardReorder
+        v-if="!isAccessLost"
+        :card-id="detail.card.id"
+        :project-id="detail.card.project_id"
+        :role="role"
         :paused-reason="pausedReason"
       />
       <div class="flex flex-col gap-2">
