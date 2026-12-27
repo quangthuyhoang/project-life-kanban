@@ -1,4 +1,5 @@
--- Read-only lockdown check for a deployed database: returns one row per violation, none when locked down.
+-- Read-only privilege check for a deployed database: one row per violation, none when clients can read what the
+-- policies allow and nothing more.
 -- db-migrate.yml runs it after `db push`, because hosted default privileges can re-grant what a
 -- migration revoked. Mirrors the privilege assertions in tests/database/03_rls and 04_today
 -- without their fixtures, so it never writes to the cloud database.
@@ -29,6 +30,17 @@ with
                then has_any_column_privilege(roles.grantee, c.oid, privs.privilege)
                else has_table_privilege(roles.grantee, c.oid, privs.privilege) end
   ),
+  -- The opposite failure: a read policy whose table was never granted, so the app can't read it at all.
+  missing_reads as (
+    select 'authenticated cannot SELECT from' as problem,
+           format('%I.%I', policies.schemaname, policies.tablename) as target
+    from pg_catalog.pg_policies as policies
+    where policies.schemaname = 'public'
+      and policies.cmd = 'SELECT'
+      and 'authenticated' = any (policies.roles)
+      and not has_table_privilege(
+        'authenticated', format('%I.%I', policies.schemaname, policies.tablename), 'SELECT')
+  ),
   rls_off as (
     select 'RLS disabled on' as problem, c.oid::regclass::text as target
     from pg_catalog.pg_class as c
@@ -40,6 +52,7 @@ from (
   select * from today_candidates
   union all select * from anon_functions
   union all select * from write_grants
+  union all select * from missing_reads
   union all select * from rls_off
 ) as violations
 order by problem, target;
