@@ -12,7 +12,7 @@ async function mountShell(
   const stub = { template: '<div />' }
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: ['today', 'projects', 'projects/p1', 'settings'].map((name) => ({
+    routes: ['today', 'projects', 'projects/p1', 'projects/p2', 'settings'].map((name) => ({
       path: `/${name}`,
       component: stub,
     })),
@@ -54,6 +54,19 @@ describe('AppShell', () => {
       undefined,
     ])
     expect(tabs[1]?.classes()).toContain('font-semibold')
+    wrapper.unmount()
+  })
+
+  it('scrolls main back to the top for a new path, not for a new query or hash', async () => {
+    const wrapper = await mountShell('/projects/p1')
+    const router = wrapper.vm.$router
+    const main = wrapper.get('main').element
+    main.scrollTop = 100
+    await router.push('/projects/p1?card=1')
+    await router.push('/projects/p1#done')
+    expect(main.scrollTop).toBe(100)
+    await router.push('/projects/p2')
+    expect(main.scrollTop).toBe(0)
     wrapper.unmount()
   })
 

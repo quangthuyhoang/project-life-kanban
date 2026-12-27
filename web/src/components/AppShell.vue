@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // App chrome: top bar with avatar menu, offline banner, bottom tabs on phones, sidebar from md up.
-import { RouterLink } from 'vue-router'
+import { useTemplateRef, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
 import AvatarMenu from '@/components/AvatarMenu.vue'
 import NavIcon, { type IconName } from '@/components/NavIcon.vue'
 import OfflineBanner from '@/components/OfflineBanner.vue'
@@ -17,6 +18,19 @@ defineProps<{
   parentTab?: string
 }>()
 defineEmits<{ signOut: []; retry: [] }>()
+
+const route = useRoute()
+const main = useTemplateRef<HTMLElement>('main')
+
+// `main` outlives the route and scrolls on full-height screens, so a new screen would open at the
+// last one's offset. This runs before the DOM updates, while `main` can still be scrolled. Only the
+// path counts: a query or hash change stays on the same screen.
+watch(
+  () => route.path,
+  () => {
+    if (main.value) main.value.scrollTop = 0
+  },
+)
 
 const ACTIVE_TAB =
   'font-semibold text-accent! dark:text-accent-dark! border-t-2 border-current md:border-t-0 md:border-l-4'
@@ -71,6 +85,7 @@ const TABS: readonly { readonly to: string; readonly label: string; readonly ico
       </nav>
 
       <main
+        ref="main"
         class="min-w-0 flex-1 p-4 pb-24 md:pb-4"
         :class="{
           'tall:flex tall:min-h-0 tall:flex-col tall:overflow-y-auto tall:pb-2 md:tall:pb-[max(0.5rem,env(safe-area-inset-bottom))]':

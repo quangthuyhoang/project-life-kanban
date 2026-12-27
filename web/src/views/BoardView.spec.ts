@@ -198,6 +198,21 @@ describe('BoardView', () => {
     expect(currentTab(view)).toEqual(['Done'])
   })
 
+  it('opens another board on its first column', async () => {
+    db.tables.board_columns = [
+      makeColumn(),
+      makeColumn({ id: 'done', name: 'Done', category: 'done', position: 2 }),
+      makeColumn({ id: 'theirs-todo', project_id: OTHER_PROJECT_ID, name: 'Plan' }),
+      makeColumn({ id: 'theirs-done', project_id: OTHER_PROJECT_ID, name: 'Shipped', position: 2 }),
+    ]
+    const view = await mountView()
+    await layOut(view)(COLUMN_WIDTH)
+    expect(currentTab(view)).toEqual(['Done'])
+    await view.setProps({ projectId: OTHER_PROJECT_ID })
+    await flushPromises()
+    expect(currentTab(view)).toEqual(['Plan'])
+  })
+
   it('jumps to a tapped column without marking the ones passed on the way', async () => {
     const view = await mountView()
     const scroll = layOut(view)
