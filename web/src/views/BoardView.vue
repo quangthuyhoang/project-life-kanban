@@ -7,6 +7,7 @@ import { storeToRefs } from 'pinia'
 import CardSheet from '@/components/CardSheet.vue'
 import KanbanColumn from '@/components/KanbanColumn.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
+import { useBoardDrag } from '@/composables/useBoardDrag'
 import { useCardRoute } from '@/composables/useCardRoute'
 import { useCardSheet } from '@/composables/useCardSheet'
 import { useCurrentColumn } from '@/composables/useCurrentColumn'
@@ -24,7 +25,7 @@ const props = defineProps<{ projectId: string }>()
 
 const me = useMeStore()
 const board = useBoardStore()
-const { state, cardsByColumn, savingIds } = storeToRefs(board)
+const { state, savingIds } = storeToRefs(board)
 // The project and columns as shown: with the owner's changes still on their way.
 const { project, columns, isSaving: isSavingSettings } = storeToRefs(useProjectAdminStore())
 const pausedReason = usePausedReason()
@@ -43,6 +44,15 @@ const blockedReason = computed(
     pausedReason.value ??
     (project.value && project.value.archived_at !== null ? 'this project is archived' : null),
 )
+
+const drag = useBoardDrag({
+  role: () => role.value,
+  blockedReason: () => blockedReason.value,
+  columns: () => columns.value,
+})
+const { announcement, refusal } = drag
+// A held card stays on its screen: the columns must not slide or snap under a phone's finger.
+const isHoldingStill = computed(() => !drag.isWide.value && drag.liftedId.value !== null)
 
 const addingColumnId = ref<string | null>(null)
 const cardSheet = useTemplateRef<InstanceType<typeof CardSheet>>('cardSheet')
@@ -180,7 +190,8 @@ onMounted(() => {
       <!-- Columns are the only children: useCurrentColumn measures them. -->
       <div
         ref="scroller"
-        class="relative mt-2 flex snap-x snap-mandatory items-start gap-3 overflow-x-auto pb-2 md:mt-0 md:snap-none tall:min-h-0 tall:flex-1 tall:items-stretch"
+        class="relative mt-2 flex items-start gap-3 pb-2 md:mt-0 md:snap-none tall:min-h-0 tall:flex-1 tall:items-stretch"
+        :class="isHoldingStill ? 'overflow-x-hidden' : 'snap-x snap-mandatory overflow-x-auto'"
         @scroll.passive="onScroll"
         @pointerdown.passive="onUserScroll"
         @wheel.passive="onUserScroll"
@@ -190,18 +201,28 @@ onMounted(() => {
           v-for="column in columns"
           :key="column.id"
           :column="column"
-          :cards="cardsByColumn.get(column.id) ?? []"
+          :cards="drag.cardsFor(column.id)"
           :timezone="timezone"
           :now="now"
           :can-add="roleAllows(role, 'create_card')"
           :paused-notice-id="blockedReason ? pausedNoticeId : null"
           :saving-ids="savingIds"
+          :drag="drag"
           @open="openCard"
           @add="addingColumnId = $event"
         />
       </div>
     </template>
   </div>
+
+  <!-- Not role="status": the loading and saving lines above are the board's. -->
+  <p aria-live="polite" aria-atomic="true" class="sr-only">{{ announcement }}</p>
+  <p
+    v-if="refusal"
+    class="fixed inset-x-4 bottom-24 z-10 mx-auto max-w-md rounded-lg border border-current bg-white p-3 text-sm md:bottom-4 dark:bg-neutral-900"
+  >
+    {{ refusal }}
+  </p>
 
   <CardSheet
     ref="cardSheet"

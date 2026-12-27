@@ -290,18 +290,20 @@ web/src/
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
                 useRefreshOnResume, useCurrentColumn, useIsOverflowing, useCardSheet, useCardRoute,
                 useDiscardQuestion, useSwipe,
+                useBoardDrag, useColumnDrag, useCardPlacement,
+                useFrozenWhilePressed,
                 Realtime subscriptions
   lib/          pure helpers: dates (dates/timezones), priority, positions (midpoints),
                 permissions (mirrors §7 to disable controls), cardForm, projectForm, columnForm,
                 palette, projectTemplates, columnCategories, markdown (+ sanitizer),
-                todayList, todayOrder, uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
+                todayList, todayOrder, boardDrop, dragOptions, uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView (with BoardSettings) · SettingsView
                 FailureCentre (in the app shell; what was not saved)
                 InviteAcceptView · ShareView · OAuthConsentView
   components/   TodayItem · TodayCardSheet · TodayProgress · TodayPinButton · UndoToast
                 KanbanColumn · CardItem · CardSheet (bottom sheet) with CardFields, CardAddForm,
-                CardMoveList, CardProblem · CardNotes (rendered Markdown, lazy)
+                CardMoveList, CardReorder, CardProblem · CardNotes (rendered Markdown, lazy)
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
                 BottomSheet (shared modal sheet) · DiscardQuestion · CardBadges (due, critical, priority)
                 NewProjectSheet, ProjectSettingsSheet (with ProjectFields) · ColumnsSheet
@@ -312,9 +314,14 @@ web/src/
 - Board (`/projects/:projectId`) = horizontal snap-scroll, one column per screen width, with a row of column buttons on top. From `md` up the columns sit side by side. On viewports at least 32rem tall the board fills the screen and each column scrolls on its own; on shorter ones (landscape phones) the page scrolls.
 - Drag within a column (`vue-draggable-plus` / SortableJS, touch-friendly, long-press to start).
 - Moving across columns uses a **"Move to…" bottom sheet**, which is more reliable than dragging across columns on a phone. Desktop gets full drag-and-drop.
+- Without dragging (keyboards, screen readers, one tap at a time): "Move to…" changes column, and "Move up" / "Move down" in the card sheet reorder within it.
 - A card opens at `/projects/:projectId?card=<id>` (so Back closes it, and other screens can link to it). "Move to…" and the unsaved-changes question replace the sheet's content; there is never a second dialog on top.
 
 **Card writes** are actions on the board store (`createCard`, `updateCard`, `moveCard`, `completeCard`). The change shows at once as a layer over the server's cards, so a failure removes only that write's change and a refresh can't undo it. Writes to one card are sent one at a time, each on the version the previous one returned; anybody else's change still answers `409`, and the sheet then keeps the typed text and says what changed. Whenever an answer or a re-read holds changes the write did not ask for, the sheet lists them, their notes included, so a later save never replaces something unseen. Discard during a save goes back to what was sent. A write that sends a `position` reloads the board afterwards, because the server may have renumbered the column. A form's save only follows writes made since it last read the card, so it is never applied over content it has not shown. Requests to the API are abandoned after 20 s (a sleeping home computer never answers); the card is then read again, since the write may have landed. Nothing waits on a session renewal without a limit: judging an answer gives the session 1 s, and then takes the user to be the same. A save slower than a second is marked on the board.
+
+**Dragging on the board** (`composables/useBoardDrag.ts`, one per board; each column owns a SortableJS list). Below `md` a long press lifts a card, which stays in its column, and the columns neither scroll nor snap sideways meanwhile; from `md` up a mouse drags after a few pixels (so a click still opens the card), touch after a long press, and a card may cross columns, with the board scrolling under it. SortableJS gets no list model: on drop its element is put back where it was and Vue redraws from the store, so the screen and the data can't differ, also after a failure. A drop is the same `moveCard` write as "Move to…".
+
+The lists are held still from the `pointerdown` on one until just after the finger or button lifts (`composables/useFrozenWhilePressed.ts`), whether or not a drag starts: SortableJS notes the pressed element and its index at once, so a list that changed under it would leave it stuck or out of step. A refresh that lands meanwhile shows afterwards. Only a drag that really started writes anything. The drop is read as "between these two cards": in the list as it is now the card goes right after the one above; if that one has left, right before the one below; if both have, to the end it was dropped at. It is sent on the card's current version, unless somebody else placed the card (another column or position) while it was held: then on the version the user saw, so the server answers `409` and the user is told. Nothing is written if the card was dropped where it was, or is already there. Permissions and pauses are checked again at the drop; anything that stops or fails the move goes to the `failures` store.
 
 **Today writes** are actions on the `today` store, through the same queue (one queue, as the server runs one person's Today writes one at a time). Changes are laid over the loaded list until a load that started after their answer has arrived. A failed one always goes to the `failures` store, never to a message of Today's own (a pin or unpin made from the card sheet is said by its button while that is shown). Pin and unpin can be tried again from there; a failed done, tomorrow or Undo offers the card, and a failed reorder offers Today. Today opens the card sheet itself (`/today?card=<id>`), so Back returns to the list where it was.
 
