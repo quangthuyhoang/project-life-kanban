@@ -18,18 +18,18 @@ export type MeState =
 export const useMeStore = defineStore('me', () => {
   const state = ref<MeState>({ status: 'idle' })
 
+  // Separate from `state`, which stays ready while a held profile is refreshed.
+  let isFetching = false
+
   async function load(): Promise<void> {
-    if (state.value.status === 'loading') return
-    const previous = state.value
-    state.value = { status: 'loading' }
+    if (isFetching) return
+    isFetching = true
+    if (state.value.status !== 'ready') state.value = { status: 'loading' }
     try {
       state.value = { status: 'ready', data: await getMe() }
     } catch (error) {
       // Keep a profile we already have; a failed refresh should not blank the screen.
-      if (previous.status === 'ready') {
-        state.value = previous
-        return
-      }
+      if (state.value.status === 'ready') return
       const isProfileMissing = error instanceof ApiError && error.status === 404
       const isSessionRejected = error instanceof ApiError && error.isSessionRejected
       state.value = {
@@ -40,6 +40,8 @@ export const useMeStore = defineStore('me', () => {
           ? 'Your profile is missing.'
           : 'Could not load your profile right now.',
       }
+    } finally {
+      isFetching = false
     }
   }
 
