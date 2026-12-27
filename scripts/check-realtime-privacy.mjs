@@ -37,6 +37,8 @@ const options = { auth: { persistSession: false, autoRefreshToken: false } }
 const admin = createClient(env.API_URL, env.SECRET_KEY, options)
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const failures = []
+/** Every user made, so that a run that stops half-way still removes them. */
+const madeIds = []
 const check = (isTrue, what) => {
   console.log(`${isTrue ? 'ok  ' : 'FAIL'} ${what}`)
   if (!isTrue) failures.push(what)
@@ -53,6 +55,7 @@ async function makeUser(name) {
   const { user } = await must(
     admin.auth.admin.createUser({ email, password: PASSWORD, email_confirm: true }),
   )
+  madeIds.push(user.id)
   const client = createClient(env.API_URL, env.PUBLISHABLE_KEY, options)
   await must(client.auth.signInWithPassword({ email, password: PASSWORD }))
   await client.realtime.setAuth()
@@ -264,7 +267,7 @@ try {
     console.log(`     ${name} received DELETE: ${[...seen].join(', ') || 'none'}`)
   }
 } finally {
-  for (const { id } of users) await admin.auth.admin.deleteUser(id)
+  for (const id of madeIds) await admin.auth.admin.deleteUser(id)
 }
 
 console.log(failures.length ? `${failures.length} check(s) failed.` : 'All checks passed.')
