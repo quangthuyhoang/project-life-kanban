@@ -9,7 +9,11 @@ import type { Session } from '@supabase/supabase-js'
 const getSession = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/supabase', () => ({ supabase: { auth: { getSession } } }))
 
-import { RETRY_DELAYS_MS, useRefreshOnResume } from '@/composables/useRefreshOnResume'
+import {
+  RETRY_DELAYS_MS,
+  TOKEN_LOAD_INTERVAL_MS,
+  useRefreshOnResume,
+} from '@/composables/useRefreshOnResume'
 import { useAuthStore } from '@/stores/auth'
 
 const [FIRST_DELAY, SECOND_DELAY] = [RETRY_DELAYS_MS[0] ?? 0, RETRY_DELAYS_MS[1] ?? 0]
@@ -146,6 +150,65 @@ describe('useRefreshOnResume and the access token', () => {
     getSession.mockRejectedValue(new Error('storage'))
     await reconnect()
     expect(refresh).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('useRefreshOnResume and repeated renewals', () => {
+  let renewals = 0
+
+  /** A new token each time, up to a limit so that a loop fails the test instead of hanging it. */
+  function renew(): void {
+    if (renewals < 50) useAuthStore().session = sessionOf('u1', `renewed-${++renewals}`)
+  }
+
+  beforeEach(() => {
+    renewals = 0
+  })
+
+  it.each([true, false])(
+    'stays bounded when every session read and load renews the token (load ok: %s)',
+    async (isFresh) => {
+      getSession.mockImplementation(() => {
+        renew()
+        return Promise.resolve({ data: { session: null }, error: null })
+      })
+      refresh.mockImplementation(() => {
+        renew()
+        return Promise.resolve(isFresh)
+      })
+      await reconnect()
+      await pass(TOKEN_LOAD_INTERVAL_MS - 1)
+      // The first load, and the two retries when it fails.
+      expect(refresh).toHaveBeenCalledTimes(isFresh ? 1 : 3)
+    },
+  )
+
+  it('loads for a renewal from elsewhere at most once per interval', async () => {
+    await setSession(sessionOf('u1', 'token-2'))
+    await pass(TOKEN_LOAD_INTERVAL_MS - 1)
+    await setSession(sessionOf('u1', 'token-3'))
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await pass(1)
+    await setSession(sessionOf('u1', 'token-4'))
+    expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not count a renewal it sat out while hidden', async () => {
+    await setHidden(true)
+    await setSession(sessionOf('u1', 'token-2'))
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    await setSession(sessionOf('u1', 'token-3'))
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads again when the token is renewed after a load has failed', async () => {
+    refresh.mockResolvedValueOnce(false)
+    await reconnect()
+    await setSession(sessionOf('u1', 'token-2'))
+    expect(refresh).toHaveBeenCalledTimes(2)
+    // It succeeded, so the failed one's retries are dropped.
+    await pass(TOKEN_LOAD_INTERVAL_MS)
+    expect(refresh).toHaveBeenCalledTimes(2)
   })
 })
 
