@@ -5,7 +5,6 @@ from collections.abc import AsyncIterator
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -19,7 +18,7 @@ from app.schemas.cards import CardUpdate
 from app.services import cards
 from app.services.locks import lock_project
 from tests.conftest import FakeJwkClient, TokenMinter
-from tests.factories import Board, card_events, make_board, make_card, titles_in_order
+from tests.factories import Board, card_events, committed_board, make_card, titles_in_order
 
 pytestmark = pytest.mark.db
 
@@ -36,20 +35,8 @@ def sessions(db_engine: AsyncEngine) -> Sessions:
 
 @pytest.fixture
 async def board(sessions: Sessions) -> AsyncIterator[Board]:
-    """A committed board, removed afterwards even when the test fails."""
-    async with sessions.begin() as session:
-        board = await make_board(session)
-    try:
+    async with committed_board(sessions) as board:
         yield board
-    finally:
-        async with sessions.begin() as session:
-            # The project goes first: its sole owner cannot be deleted while it has members.
-            await session.execute(
-                text("delete from public.projects where id = :id"), {"id": board.project_id}
-            )
-            await session.execute(
-                text("delete from auth.users where id = any(:ids)"), {"ids": board.user_ids}
-            )
 
 
 async def move(session: AsyncSession, board: Board, card: Card, **fields: object) -> Card:

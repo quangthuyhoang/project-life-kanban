@@ -1,21 +1,18 @@
 """Health endpoint used by the home server, Docker and smoke tests."""
 
-from typing import Annotated
-
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
 from app.config import get_settings
-from app.db import get_session
+from app.routers.common import Session
 from app.services.health import is_database_reachable
 
 router = APIRouter()
 
 
 @router.get("/health")
-async def health(session: Annotated[AsyncSession, Depends(get_session)]) -> JSONResponse:
+async def health(session: Session) -> JSONResponse:
     """Report API and database status: 200 when both are up, 503 when the DB is not."""
     is_db_ok = await is_database_reachable(session)
     body = {

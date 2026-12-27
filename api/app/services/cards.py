@@ -19,6 +19,7 @@ from app.schemas.cards import CardCreate, CardUpdate
 from app.services.card_order import end_position, renumber_if_crowded
 from app.services.events import record_card_event
 from app.services.locks import lock_project
+from app.services.today_marks import clear_done_marks
 
 MOVE_FIELDS = ("column_id", "position")
 
@@ -78,7 +79,7 @@ async def update_card(
     data: CardUpdate,
 ) -> Card:
     """Edit and/or move a card; only fields set on `data` can change."""
-    card, role = await _lock_card(session, card_id, user_id)
+    card, role = await lock_card(session, card_id, user_id)
     require(role, Action.EDIT_CARD, Action.MOVE_CARD, Action.MOVE_OUT_OF_APPROVAL, resource="card")
 
     source = await _current_column(session, card)
@@ -120,7 +121,7 @@ async def complete_card(
     session: AsyncSession, *, user_id: UUID, origin: EventOrigin, card_id: UUID, version: int
 ) -> Card:
     """Move a card to the end of the first done column; a completed card is left as it is."""
-    card, role = await _lock_card(session, card_id, user_id)
+    card, role = await lock_card(session, card_id, user_id)
     source = await _current_column(session, card)
     if source.category == ColumnCategory.DONE:
         # Whatever the version: repeating a completion (e.g. a retry) must succeed.
@@ -144,6 +145,65 @@ async def complete_card(
     )
 
 
+async def apply_done_change(
+    session: AsyncSession,
+    *,
+    column_id: UUID,
+    was_done: bool,
+    is_done: bool,
+    user_id: UUID,
+    origin: EventOrigin,
+) -> None:
+    """Complete or reopen a column's cards when the column itself becomes, or stops being, done.
+
+    The caller must hold the project lock and have authorised the column change.
+    """
+    if was_done == is_done:
+        return
+    query = (
+        select(Card)
+        .where(Card.column_id == column_id)
+        .order_by(Card.position, Card.id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    cards = list(await session.scalars(query))
+    completion = await _cross_done_boundary(
+        session, [card.id for card in cards], was_done=was_done, is_done=is_done
+    )
+    if completion is None:
+        return
+    kind, completed_at = completion
+    for card in cards:
+        record_card_event(
+            session,
+            card_id=card.id,
+            project_id=card.project_id,
+            actor_id=user_id,
+            origin=origin,
+            kind=kind,
+            changes={"completed_at": (card.completed_at, completed_at)},
+        )
+        card.completed_at = completed_at
+    await session.flush()
+
+
+async def _cross_done_boundary(
+    session: AsyncSession, card_ids: list[UUID], *, was_done: bool, is_done: bool
+) -> tuple[EventKind, datetime | None] | None:
+    """What cards crossing the done boundary get: the event and completed_at; None if they don't.
+
+    Every completion and reopening comes through here, so reopened cards are always unchecked
+    on Today lists. The caller holds the cards' locks.
+    """
+    if was_done == is_done:
+        return None
+    if is_done:
+        return EventKind.COMPLETED, datetime.now(UTC)
+    await clear_done_marks(session, card_ids)
+    return EventKind.REOPENED, None
+
+
 async def _apply(
     session: AsyncSession,
     card: Card,
@@ -158,9 +218,9 @@ async def _apply(
     was_done = source.category == ColumnCategory.DONE
     is_done = target.category == ColumnCategory.DONE
     move_kind = EventKind.MOVED
-    if was_done != is_done:
-        move_kind = EventKind.COMPLETED if is_done else EventKind.REOPENED
-        changes["completed_at"] = datetime.now(UTC) if is_done else None
+    completion = await _cross_done_boundary(session, [card.id], was_done=was_done, is_done=is_done)
+    if completion is not None:
+        move_kind, changes["completed_at"] = completion
 
     diff = {name: (getattr(card, name), value) for name, value in changes.items()}
     edits = {n: d for n, d in diff.items() if n not in (*MOVE_FIELDS, "completed_at")}
@@ -188,9 +248,7 @@ async def _apply(
     return card
 
 
-async def _lock_card(
-    session: AsyncSession, card_id: UUID, user_id: UUID
-) -> tuple[Card, MemberRole]:
+async def lock_card(session: AsyncSession, card_id: UUID, user_id: UUID) -> tuple[Card, MemberRole]:
     """Lock the card's project and then the card; NotFoundError for non-members."""
     not_found = NotFoundError("card not found")
     project_id = await session.scalar(select(Card.project_id).where(Card.id == card_id))
@@ -199,7 +257,10 @@ async def _lock_card(
     role = await lock_project(session, project_id, user_id)
     if role is None:
         raise not_found
-    card = await session.get(Card, card_id, with_for_update=True, populate_existing=True)
+    # FOR NO KEY UPDATE: a new Today pin of this card must not wait for this write.
+    card = await session.get(
+        Card, card_id, with_for_update={"key_share": True}, populate_existing=True
+    )
     if card is None:
         raise not_found
     return card, role
