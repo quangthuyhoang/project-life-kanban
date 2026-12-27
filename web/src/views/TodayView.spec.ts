@@ -360,8 +360,10 @@ describe('TodayView reordering', () => {
     list.vm.$emit('update:modelValue', [three[2], three[0], three[1]])
     await flushPromises()
     expect(titles(view).indexOf('Charlie')).toBeLessThan(titles(view).indexOf('Alpha'))
-    expect(announced(view)).toContain('“Charlie” moved to position 1 of 3.')
-    expect(pinToday).toHaveBeenCalledWith({ card_id: 'c', day: '2026-12-26', rank: 1000 })
+    // Dropped above Alpha, so the card that arrived above Alpha stays at the top.
+    expect(titles(view)).toEqual(['Arrived meanwhile', 'Charlie', 'Alpha', 'Bravo'])
+    expect(announced(view)).toContain('“Charlie” moved to position 2 of 4.')
+    expect(pinToday).toHaveBeenCalledWith({ card_id: 'z', day: '2026-12-26', rank: 1000 })
   })
 
   it('saves nothing for an update from the library when no drag started', async () => {
@@ -797,5 +799,138 @@ describe('TodayView and live changes', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     await flushPromises()
     expect(view.text()).not.toContain('Last updated')
+  })
+})
+
+// The real drag library, lifting and moving a row with a finger while the list changes.
+describe('TodayView dragging while the list changes', () => {
+  const ROW = 60
+  const eight = [...'abcdefgh'].map((card_id, index) =>
+    candidate({ card_id, title: card_id.toUpperCase(), rank: (index + 1) * 1000, version: 1 }),
+  )
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  /** The same rows in another order with the ranks another device gave them. */
+  const saved = (ids: string, ranks: Record<string, number>): TodayCandidate[] =>
+    [...ids].flatMap((id) =>
+      eight
+        .filter((row) => row.card_id === id)
+        .map((row) => ({ ...row, rank: ranks[id] ?? row.rank })),
+    )
+  const elsewhere = saved('hgbcdefa', { h: 100, g: 200, a: 9000 })
+
+  const sent = () => vi.mocked(pinToday).mock.calls.map(([body]) => [body.card_id, body.rank])
+  const rowOf = (view: VueWrapper, id: string): HTMLElement =>
+    view.get<HTMLElement>(`li[data-card-id="${id}"]`).element
+
+  // jsdom lays nothing out: rows are given places by their order, for the library to hit.
+  beforeEach(() => {
+    // The library's drag-over loop is an interval.
+    vi.useRealTimers()
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: Element,
+    ) {
+      const isRow = this.matches('li[data-card-id]')
+      const index = isRow ? [...(this.parentElement?.children ?? [])].indexOf(this) : 0
+      return new DOMRect(0, index * ROW, 300, isRow ? ROW : 8 * ROW)
+    })
+    vi.mocked(pinToday).mockReturnValue(new Promise(() => undefined))
+  })
+
+  /** A long press on a row, which is then carried to where `over` is. */
+  async function carry(view: VueWrapper, id: string, over: string) {
+    const target = rowOf(view, id).querySelector('[data-title]')!
+    const from = [...'abcdefgh'].indexOf(id) * ROW + ROW / 2
+    const to = [...'abcdefgh'].indexOf(over) * ROW + ROW / 2
+    const at = (y: number) => ({ bubbles: true, cancelable: true, clientX: 50, clientY: y })
+    const pointer = (type: string, y: number): PointerEvent =>
+      new PointerEvent(type, { ...at(y), pointerType: 'touch', isPrimary: true, button: 0 })
+    target.dispatchEvent(pointer('pointerdown', from))
+    target.dispatchEvent(new TouchEvent('touchstart', at(from)))
+    await wait(400)
+    document.elementFromPoint = () => rowOf(view, over)
+    // Below the middle of the row when going down, above it going up.
+    const end = to + (to > from ? 10 : -10)
+    for (const y of [from + 10, end, end]) {
+      document.dispatchEvent(pointer('pointermove', y))
+      await wait(80)
+    }
+    return {
+      async drop(): Promise<void> {
+        document.dispatchEvent(pointer('pointerup', end))
+        target.dispatchEvent(new TouchEvent('touchend', at(end)))
+        await wait(10)
+        await flushPromises()
+      },
+    }
+  }
+
+  async function arrives(...items: TodayCandidate[]): Promise<void> {
+    serves(...items)
+    await useTodayStore().load()
+    await flushPromises()
+  }
+
+  const messages = () => useFailuresStore().list.map((failure) => failure.message)
+
+  afterEach(() => Reflect.deleteProperty(document, 'elementFromPoint'))
+
+  it('saves a drop on an unchanged list', async () => {
+    const view = await mountView(...eight)
+    const finger = await carry(view, 'c', 'd')
+    await finger.drop()
+    expect(titles(view).join('')).toBe('ABDCEFGH')
+    expect(sent()).toEqual([['c', 4500]])
+  })
+
+  it('moves only the dragged card when the ranks changed while it was held', async () => {
+    const view = await mountView(...eight)
+    const finger = await carry(view, 'c', 'd')
+    await arrives(...elsewhere)
+    expect(titles(view).join('')).not.toBe('HGBCDEFA')
+    // What the server answers from here on, so that the load after the write is beside the point.
+    await finger.drop()
+    expect(titles(view).join('')).toBe('HGBDCEFA')
+    expect(sent()).toEqual([['c', 4500]])
+    expect(messages()).toEqual([])
+  })
+
+  it('says so and writes nothing when the dragged card left the list meanwhile', async () => {
+    const view = await mountView(...eight)
+    const finger = await carry(view, 'c', 'd')
+    await arrives(...eight.filter((row) => row.card_id !== 'c'))
+    await finger.drop()
+    expect(sent()).toEqual([])
+    expect(messages()).toEqual(['“C” is no longer on your Today list, so it was not moved.'])
+    expect(titles(view).join('')).toBe('ABDEFGH')
+  })
+
+  it('moves only that card with "Move down" pressed as the list changes', async () => {
+    const view = await mountView(...eight)
+    await openMenu(view, 'c')
+    const down = view.get('[data-card-id="c"] [data-move="down"]').element
+    down.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse' }))
+    await arrives(...elsewhere)
+    press(view, '[data-card-id="c"] [data-move="down"]')
+    await flushPromises()
+    expect(titles(view).join('')).toBe('HGBDCEFA')
+    expect(sent()).toEqual([['c', 4500]])
+  })
+
+  it('places only the moved card when its save has to be planned again', async () => {
+    let refuse: (error: Error) => void = () => undefined
+    vi.mocked(pinToday).mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)))
+    const view = await mountView(...eight)
+    await openMenu(view, 'c')
+    // Two moves; the second waits for the first.
+    press(view, '[data-card-id="c"] [data-move="down"]')
+    await flushPromises()
+    press(view, '[data-card-id="c"] [data-move="down"]')
+    await flushPromises()
+    serves(...elsewhere)
+    refuse(new ApiError(503, 'down'))
+    await flushPromises()
+    // Between E and F in the list as the server has it, where the second move left it.
+    expect(sent().slice(1)).toEqual([['c', 5500]])
   })
 })

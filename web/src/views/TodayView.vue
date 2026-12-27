@@ -29,6 +29,7 @@ import { useTimezone } from '@/composables/useTimezone'
 import { useTodayRealtime } from '@/composables/useTodayRealtime'
 import { dayKey, formatDay } from '@/lib/dates'
 import { DRAG_OPTIONS } from '@/lib/dragOptions'
+import { readTodayDrop } from '@/lib/todayDrop'
 import { isDone, type Rows } from '@/lib/todayList'
 import { useMeStore } from '@/stores/me'
 import { useFailuresStore } from '@/stores/failures'
@@ -148,15 +149,31 @@ function announce(cardId: string, order: readonly string[]): void {
   announcement.value = `“${title}” moved to position ${place} of ${order.length}.`
 }
 
+/**
+ * A card moved in the list the user was looking at. That may not be the list as it is now (it is
+ * held still under a finger): only this card is moved, to between the same two cards.
+ */
+function drop(cardId: string, seen: Rows, sorted: readonly string[]): Promise<void> {
+  const result = readTodayDrop(cardId, seen, sorted, items.value)
+  frozen.release()
+  const projectId = seen.find((row) => row.card_id === cardId)?.project_id
+  if (result.status === 'refused' && projectId !== undefined) {
+    failures.report({ kind: 'card', projectId, cardId, message: result.message })
+  }
+  if (result.status !== 'move') return Promise.resolve()
+  announce(cardId, result.order)
+  return today.arrange(result.order, { cardId, slot: result.slot })
+}
+
 async function moveBy(cardId: string, step: -1 | 1): Promise<void> {
-  const order = items.value.map((row) => row.card_id)
+  const seen = rows.value
+  const order = seen.map((row) => row.card_id)
   const from = order.indexOf(cardId)
   const to = from + step
   if (from === -1 || to < 0 || to >= order.length) return
   order.splice(from, 1)
   order.splice(to, 0, cardId)
-  announce(cardId, order)
-  const saving = today.arrange(order)
+  const saving = drop(cardId, seen, order)
   await nextTick()
   // Moving the row in the document drops the focus. At either end the button used is off.
   const direction = step === -1 ? 'up' : 'down'
@@ -169,14 +186,10 @@ async function moveBy(cardId: string, step: -1 | 1): Promise<void> {
 }
 
 function onSorted(sorted: Rows): void {
-  if (!isDragged) return
-  const order = sorted.map((row) => row.card_id)
-  const before = rows.value.map((row) => row.card_id)
   const moved = liftedId.value
-  frozen.release()
-  if (order.every((id, index) => id === before[index])) return
-  if (moved !== null) announce(moved, order)
-  today.arrange(order).catch(() => undefined)
+  if (!isDragged || moved === null) return
+  const order = sorted.map((row) => row.card_id)
+  drop(moved, rows.value, order).catch(() => undefined)
 }
 
 function onPointerDown(event: PointerEvent): void {

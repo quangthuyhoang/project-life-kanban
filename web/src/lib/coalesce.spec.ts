@@ -1,6 +1,6 @@
 // Tests for coalesce: bursts become one run, with at most one more queued and a gap between starts.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { coalesce, MIN_GAP_MS } from '@/lib/coalesce'
+import { coalesce, MIN_GAP_MS, RUN_LIMIT_MS } from '@/lib/coalesce'
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -61,6 +61,35 @@ describe('coalesce', () => {
     await pass(MIN_GAP_MS)
     grouped.request()
     await pass(MIN_GAP_MS)
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('is not blocked for good by a run that never ends', async () => {
+    const run = vi.fn(() => new Promise<void>(() => undefined))
+    const grouped = coalesce(run)
+    grouped.request()
+    await pass(MIN_GAP_MS)
+    grouped.request()
+    await pass(RUN_LIMIT_MS)
+    expect(run).toHaveBeenCalledTimes(2)
+  })
+
+  it('runs again after a cancel, however long the run before takes', async () => {
+    const releases: (() => void)[] = []
+    const run = vi.fn(() => new Promise<void>((resolve) => releases.push(resolve)))
+    const grouped = coalesce(run)
+    grouped.request()
+    await pass(MIN_GAP_MS)
+    grouped.cancel()
+    grouped.request()
+    await pass(MIN_GAP_MS)
+    expect(run).toHaveBeenCalledTimes(2)
+
+    // The end of the abandoned run must not let a third start beside the second.
+    releases[0]?.()
+    await pass(1)
+    grouped.request()
+    await pass(MIN_GAP_MS * 3)
     expect(run).toHaveBeenCalledTimes(2)
   })
 })

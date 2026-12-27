@@ -17,16 +17,10 @@ import {
 } from '@/api/client'
 import { positionBetween } from '@/lib/positions'
 import { supabase } from '@/lib/supabase'
-import { within } from '@/lib/timeout'
+import { READ_TIMEOUT_MS, within } from '@/lib/timeout'
 import { newUuid } from '@/lib/uuid'
 import { useAuthStore } from '@/stores/auth'
-import {
-  byPosition,
-  READ_TIMEOUT_MS,
-  useBoardStore,
-  type BoardColumn,
-  type BoardProject,
-} from '@/stores/board'
+import { byPosition, useBoardStore, type BoardColumn, type BoardProject } from '@/stores/board'
 import { useProjectsStore } from '@/stores/projects'
 import { createWriteQueue, type Abandoned } from '@/stores/writeQueue'
 import type {

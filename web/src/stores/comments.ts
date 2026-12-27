@@ -12,10 +12,10 @@ import {
 } from '@/api/client'
 import { fetchAllRows } from '@/lib/fetchAllRows'
 import { supabase } from '@/lib/supabase'
-import { within } from '@/lib/timeout'
+import { READ_TIMEOUT_MS, within } from '@/lib/timeout'
 import { newUuid } from '@/lib/uuid'
 import { useAuthStore } from '@/stores/auth'
-import { READ_TIMEOUT_MS, useBoardStore } from '@/stores/board'
+import { useBoardStore } from '@/stores/board'
 import { useFailuresStore, type CommentFailure } from '@/stores/failures'
 import { createWriteQueue } from '@/stores/writeQueue'
 import type { Comment, Tables } from '@/api/types'
@@ -216,18 +216,15 @@ export const useCommentsStore = defineStore('comments', () => {
   }
 
   async function readRows(cardId: string): Promise<CommentRow[]> {
-    return within(
-      READ_TIMEOUT_MS,
-      fetchAllRows((from, to) =>
-        supabase
-          .from('comments')
-          .select(COLUMNS, { count: 'exact' })
-          .eq('card_id', cardId)
-          .order('created_at')
-          .order('id')
-          .range(from, to)
-          .overrideTypes<CommentRow[], { merge: false }>(),
-      ),
+    return fetchAllRows((from, to) =>
+      supabase
+        .from('comments')
+        .select(COLUMNS, { count: 'exact' })
+        .eq('card_id', cardId)
+        .order('created_at')
+        .order('id')
+        .range(from, to)
+        .overrideTypes<CommentRow[], { merge: false }>(),
     )
   }
 

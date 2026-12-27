@@ -6,6 +6,8 @@ import { defineStore } from 'pinia'
 import { apiErrorCode, describeWriteError } from '@/api/client'
 import { canMoveCard } from '@/lib/permissions'
 import { supabase } from '@/lib/supabase'
+import { LIST_TIMEOUT_MS, within } from '@/lib/timeout'
+import { putInSlot, type Slot } from '@/lib/boardDrop'
 import { endPosition } from '@/lib/positions'
 import { isDone, markDone, placeAfter, remove, reorder, unpin } from '@/lib/todayList'
 import type { Rows } from '@/lib/todayList'
@@ -68,6 +70,12 @@ interface Change {
   readonly isRankUnknown?: boolean
 }
 
+/** The one card a reorder moved, and the two it was put between. */
+export interface Move {
+  readonly cardId: string
+  readonly slot: Slot
+}
+
 interface Shown {
   readonly key: number
   readonly cardIds: readonly string[]
@@ -128,7 +136,10 @@ export const useTodayStore = defineStore('today', () => {
     try {
       // No p_day: the database decides what "today" is in the profile's timezone.
       // As a GET (the function is stable), so postgrest-js retries a dropped request.
-      const { data, error } = await supabase.rpc('today_candidates', undefined, { get: true })
+      const { data, error } = await within(
+        LIST_TIMEOUT_MS,
+        supabase.rpc('today_candidates', undefined, { get: true }),
+      )
       if (error) throw error
       if (request < shownRequest) return true
       shownRequest = request
@@ -158,7 +169,10 @@ export const useTodayStore = defineStore('today', () => {
   /** The week's numbers per project. A failure keeps what is there; with nothing, it is absent. */
   async function loadProgress(): Promise<void> {
     try {
-      const { data, error } = await supabase.rpc('week_progress', undefined, { get: true })
+      const { data, error } = await within(
+        LIST_TIMEOUT_MS,
+        supabase.rpc('week_progress', undefined, { get: true }),
+      )
       if (!error) progress.value = data
     } catch {
       // The strip is extra: the list matters, and says when the connection is down.
@@ -170,10 +184,10 @@ export const useTodayStore = defineStore('today', () => {
     const userId = auth.user?.id
     if (userId === undefined) return
     try {
-      const { data, error } = await supabase
-        .from('project_members')
-        .select('project_id, role')
-        .eq('user_id', userId)
+      const { data, error } = await within(
+        LIST_TIMEOUT_MS,
+        supabase.from('project_members').select('project_id, role').eq('user_id', userId),
+      )
       if (!error) roles.value = new Map(data.map((row) => [row.project_id, row.role]))
     } catch {
       // Without roles every action is offered and the server decides.
@@ -473,8 +487,11 @@ export const useTodayStore = defineStore('today', () => {
     return pinWrite(false, cardId, card, isSaidHere)
   }
 
-  /** Saves a new order of the whole list. */
-  async function arrange(order: readonly string[]): Promise<void> {
+  /**
+   * Saves a new order of the whole list. With `move`, an order that has to be planned again places
+   * only that card in the server's list, so that what changed there meanwhile stays.
+   */
+  async function arrange(order: readonly string[], move?: Move): Promise<void> {
     let writes = planRanks(items.value, order)
     const basis = planBasis()
     const key = ++sequence
@@ -490,9 +507,13 @@ export const useTodayStore = defineStore('today', () => {
       async (sender, day) => {
         if (basis !== rankPlan) {
           // A write this was planned on did not happen: plan again from what the server has.
-          writes = planRanks(await readList(), order)
+          const fresh = await readList()
+          const ids = fresh.map((row) => row.card_id)
+          if (move && !ids.includes(move.cardId)) throw new Error('card left the list')
+          const next = move ? putInSlot(ids, move.cardId, move.slot) : order
+          writes = planRanks(fresh, next)
           rankPlan += 1
-          reviseChange(key, (rows) => reorder(rows, order, writes))
+          reviseChange(key, (rows) => reorder(rows, next, writes))
         }
         return sendRanks(sender, writes, day)
       },

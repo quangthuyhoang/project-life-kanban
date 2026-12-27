@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { supabase } from '@/lib/supabase'
+import { LIST_TIMEOUT_MS, within } from '@/lib/timeout'
 import { useAuthStore } from '@/stores/auth'
 import type { Project, Tables } from '@/api/types'
 
@@ -47,13 +48,16 @@ export const useProjectsStore = defineStore('projects', () => {
   async function load(): Promise<boolean> {
     const request = ++latestRequest
     try {
-      const { data, error } = await supabase
-        .from('projects')
-        .select(
-          'id, name, color, icon, kind, is_private_inbox, archived_at, project_members(user_id, role)',
-        )
-        .order('is_private_inbox', { ascending: false })
-        .order('name')
+      const { data, error } = await within(
+        LIST_TIMEOUT_MS,
+        supabase
+          .from('projects')
+          .select(
+            'id, name, color, icon, kind, is_private_inbox, archived_at, project_members(user_id, role)',
+          )
+          .order('is_private_inbox', { ascending: false })
+          .order('name'),
+      )
       if (error) throw error
       if (request !== latestRequest) return true
       const userId = auth.user?.id

@@ -4,9 +4,9 @@
 import { shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import { supabase } from '@/lib/supabase'
-import { within } from '@/lib/timeout'
+import { LIST_TIMEOUT_MS, within } from '@/lib/timeout'
 import type { ActivityNames } from '@/lib/activity'
-import { READ_TIMEOUT_MS, useBoardStore } from '@/stores/board'
+import { useBoardStore } from '@/stores/board'
 import type { Tables } from '@/api/types'
 
 export const ACTIVITY_PAGE_SIZE = 25
@@ -60,7 +60,7 @@ async function readPage(scope: FeedScope, beforeId: number | null): Promise<Acti
   // By id, not offset: what is added meanwhile can't shift a page and repeat or skip a row.
   const paged = beforeId === null ? scoped : scoped.lt('id', beforeId)
   const { data, error } = await within(
-    READ_TIMEOUT_MS,
+    LIST_TIMEOUT_MS,
     paged
       .order('id', { ascending: false })
       .limit(ACTIVITY_PAGE_SIZE + 1)
@@ -73,7 +73,7 @@ async function readPage(scope: FeedScope, beforeId: number | null): Promise<Acti
 async function readNames(projectId: string): Promise<ActivityNames> {
   const [columns, members] = await Promise.all([
     within(
-      READ_TIMEOUT_MS,
+      LIST_TIMEOUT_MS,
       supabase.from('board_columns').select('id, name').eq('project_id', projectId),
     ),
     useBoardStore().readMembers(projectId),
@@ -170,7 +170,7 @@ export const useActivityStore = defineStore('activity', () => {
     const request = ++latestRequest
     try {
       const { data, error } = await within(
-        READ_TIMEOUT_MS,
+        LIST_TIMEOUT_MS,
         supabase
           .from('card_events')
           .select(COLUMNS)

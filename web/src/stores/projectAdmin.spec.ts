@@ -22,7 +22,8 @@ import {
   UserChangedError,
 } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
-import { READ_TIMEOUT_MS, useBoardStore } from '@/stores/board'
+import { READ_TIMEOUT_MS } from '@/lib/timeout'
+import { useBoardStore } from '@/stores/board'
 import { COLUMN_MAY_EXIST, PROJECT_MAY_EXIST, useProjectAdminStore } from '@/stores/projectAdmin'
 import { useProjectsStore } from '@/stores/projects'
 import { SLOW_SAVE_MS } from '@/stores/writeQueue'

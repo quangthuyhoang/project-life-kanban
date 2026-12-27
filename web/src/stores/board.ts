@@ -10,16 +10,13 @@ import {
 import { fetchAllRows } from '@/lib/fetchAllRows'
 import { endPosition } from '@/lib/positions'
 import { supabase } from '@/lib/supabase'
-import { within } from '@/lib/timeout'
+import { LIST_TIMEOUT_MS, READ_TIMEOUT_MS, within } from '@/lib/timeout'
 import { isUuid, newUuid } from '@/lib/uuid'
 import { useAuthStore } from '@/stores/auth'
 import { createCardWrites, type WriteResult } from '@/stores/cardWrites'
 import type { Card, CardChanges, MemberRole, Tables } from '@/api/types'
 
 export type { WriteResult } from '@/stores/cardWrites'
-
-/** A read that takes longer than this has failed: supabase-js would wait for ever. */
-export const READ_TIMEOUT_MS = 10_000
 
 export type BoardProject = Pick<
   Tables<'projects'>,
@@ -91,19 +88,25 @@ function toBoardCard(card: Card): BoardCard {
 /** Null when there is no such project, or RLS hides it: the two look the same. */
 async function fetchBoard(projectId: string, userId: string | null): Promise<Board | null> {
   const [project, membership, columns, cards] = await Promise.all([
-    supabase
-      .from('projects')
-      .select('id, name, color, icon, archived_at, is_private_inbox')
-      .eq('id', projectId)
-      .maybeSingle(),
+    within(
+      LIST_TIMEOUT_MS,
+      supabase
+        .from('projects')
+        .select('id, name, color, icon, archived_at, is_private_inbox')
+        .eq('id', projectId)
+        .maybeSingle(),
+    ),
     userId === null
       ? null
-      : supabase
-          .from('project_members')
-          .select('role')
-          .eq('project_id', projectId)
-          .eq('user_id', userId)
-          .maybeSingle(),
+      : within(
+          LIST_TIMEOUT_MS,
+          supabase
+            .from('project_members')
+            .select('role')
+            .eq('project_id', projectId)
+            .eq('user_id', userId)
+            .maybeSingle(),
+        ),
     fetchAllRows((from, to) =>
       supabase
         .from('board_columns')
@@ -348,7 +351,7 @@ export const useBoardStore = defineStore('board', () => {
   /** The project's members by name, for the assignee list. Throws if they can't be read. */
   async function readMembers(projectId: string): Promise<readonly Member[]> {
     const { data, error } = await within(
-      READ_TIMEOUT_MS,
+      LIST_TIMEOUT_MS,
       supabase
         .from('project_members')
         .select('user_id, profiles!project_members_user_id_fkey(display_name)')

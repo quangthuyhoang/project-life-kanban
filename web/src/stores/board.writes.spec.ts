@@ -14,7 +14,8 @@ vi.mock('@/api/client', async (original) => ({
 
 import { ApiError, completeCard, createCard, updateCard, UserChangedError } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
-import { isPendingCard, READ_TIMEOUT_MS, useBoardStore } from '@/stores/board'
+import { READ_TIMEOUT_MS } from '@/lib/timeout'
+import { isPendingCard, useBoardStore } from '@/stores/board'
 import { SLOW_SAVE_MS } from '@/stores/cardWrites'
 import {
   makeColumn,

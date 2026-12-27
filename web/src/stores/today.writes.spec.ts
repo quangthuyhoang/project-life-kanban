@@ -992,3 +992,35 @@ describe('an Undo whose first try landed', () => {
     expect(failed()).toHaveLength(1)
   })
 })
+
+describe('a moved card whose order has to be planned again', () => {
+  const x = candidate({ card_id: 'x', rank: 1000 })
+  const y = candidate({ card_id: 'y', rank: 2000 })
+  const z = candidate({ card_id: 'z', rank: 3000 })
+  const ranks = () => sent.filter((call) => call[0] === 'pin').map((call) => [call[2], call[3]])
+  // y moved to the top, shown as y x z.
+  const move = { cardId: 'y', slot: { above: null, below: 'x' } }
+
+  it('is placed alone in the server list, keeping what changed there', async () => {
+    const store = await loaded(x, y, z)
+    vi.mocked(pinToday).mockRejectedValueOnce(new ApiError(503, 'down'))
+    const first = store.arrange(['x', 'z', 'y'])
+    // Another device has put z first by the time this is planned again.
+    serves({ ...z, rank: 500 }, x, y)
+    const second = store.arrange(['y', 'x', 'z'], move)
+    await Promise.all([first, second])
+    // z stays first and y goes right before x: z, y, x, which takes one write, to x.
+    expect(ranks()).toEqual([['x', 3000]])
+  })
+
+  it('says so when that card has left the server list', async () => {
+    const store = await loaded(x, y, z)
+    // A pin's rank is not known yet, so the order is planned from the server's list.
+    serves(x, z)
+    const pinning = store.pin('z', CARD)
+    const saving = store.arrange(['y', 'x', 'z'], move)
+    await Promise.all([pinning, saving])
+    expect(pinToday).toHaveBeenCalledTimes(1)
+    expect(failed()).toMatchObject([{ kind: 'order' }])
+  })
+})
