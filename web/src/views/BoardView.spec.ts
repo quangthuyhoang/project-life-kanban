@@ -100,6 +100,15 @@ describe('BoardView', () => {
     expect(done?.text()).not.toContain('Overdue')
   })
 
+  it('never shows a completed card as overdue, whatever its column', async () => {
+    db.tables.cards = [
+      makeCard({ due_at: '2000-01-02T12:00:00Z', completed_at: '2000-01-03T12:00:00Z' }),
+    ]
+    const view = await mountView()
+    expect(view.get('li').text()).toContain('Jan 2, 2000')
+    expect(view.get('li').text()).not.toContain('Overdue')
+  })
+
   it('labels each column region by its heading', async () => {
     const view = await mountView()
     for (const section of view.findAll('section')) {

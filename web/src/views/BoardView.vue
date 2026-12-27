@@ -67,7 +67,12 @@ onMounted(() => {
   <h1 v-else class="text-2xl font-semibold">Board</h1>
   <PausedNotice :reason="pausedReason" />
 
-  <div class="mt-4 tall:flex tall:min-h-0 tall:flex-1 tall:flex-col">
+  <!--
+    The minimum keeps the card lists usable when the heading and banner leave little room: `main`
+    then scrolls to make up the difference. 18rem is the column buttons, a two-line column heading
+    and about two cards.
+  -->
+  <div class="mt-4 tall:flex tall:min-h-72 tall:flex-1 tall:flex-col">
     <p v-if="state.status === 'loading'" role="status">Loading board…</p>
     <div v-else-if="state.status === 'error'" role="alert" class="flex flex-col items-start gap-3">
       <p>Error: {{ state.error }}</p>

@@ -142,6 +142,48 @@ describe('board store', () => {
     expect(readyProjectName()).toBe('Work')
   })
 
+  it('ignores a slow earlier board that fails after a later one', async () => {
+    let fail = (): void => undefined
+    db.intercept = (request) =>
+      request.table === 'projects' && request.filters.id === PROJECT_ID
+        ? new Promise((resolve) => (fail = () => resolve(FAILED)))
+        : null
+    const board = useBoardStore()
+    const first = board.load(PROJECT_ID)
+    await board.load(OTHER_PROJECT_ID)
+    fail()
+    await first
+    expect(readyProjectName()).toBe('Work')
+  })
+
+  it("leaves out other projects' columns and cards", async () => {
+    db.tables.board_columns = [
+      makeColumn(),
+      makeColumn({ id: 'theirs', project_id: OTHER_PROJECT_ID }),
+    ]
+    db.tables.cards = [
+      makeCard(),
+      makeCard({ id: 'c9', title: 'Theirs', project_id: OTHER_PROJECT_ID }),
+    ]
+    const board = useBoardStore()
+    await board.load(PROJECT_ID)
+    expect(
+      board.state.status === 'ready' && board.state.columns.map((column) => column.id),
+    ).toEqual(['todo'])
+    expect(titles('todo')).toEqual(['Fix the gate'])
+  })
+
+  it('treats the same id in upper case as the board already shown', async () => {
+    const id = 'abcdefab-abcd-4abc-8abc-abcdefabcdef'
+    db.tables.projects = [{ ...makeProject({ id, name: 'Lettered' }) }]
+    const board = useBoardStore()
+    await board.load(id)
+    const refresh = board.load(id.toUpperCase())
+    expect(readyProjectName()).toBe('Lettered')
+    await refresh
+    expect(readyProjectName()).toBe('Lettered')
+  })
+
   it('ignores a slow earlier board when the later id is malformed', async () => {
     const slow = holdProject(PROJECT_ID)
     const board = useBoardStore()
