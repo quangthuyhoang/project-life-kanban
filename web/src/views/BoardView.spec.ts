@@ -11,6 +11,7 @@ vi.mock('@/api/client', () => ({
 }))
 
 import BoardView from '@/views/BoardView.vue'
+import { RETRY_DELAYS_MS } from '@/composables/useRefreshOnResume'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import {
   makeCard,
@@ -311,6 +312,19 @@ describe('BoardView refreshing', () => {
     expect(view.find('[role="status"]').exists()).toBe(true)
     await flushPromises()
     expect(view.text()).toContain('Fix the gate')
+  })
+
+  it('tries a failed refresh again by itself', async () => {
+    vi.useFakeTimers()
+    const view = await mountView()
+    db.intercept = () => Promise.resolve({ data: null, error: new Error(), count: null })
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+    db.intercept = null
+    db.tables.cards = [makeCard({ title: 'Newer' })]
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0)
+    expect(view.text()).toContain('Newer')
+    vi.useRealTimers()
   })
 
   it('keeps "not found" on screen when a refresh fails', async () => {

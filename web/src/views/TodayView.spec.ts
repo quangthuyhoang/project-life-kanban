@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
+import type { Session } from '@supabase/supabase-js'
 import type { TodayCandidate } from '@/api/types'
 
 const rpc = vi.hoisted(() => vi.fn())
@@ -13,6 +14,8 @@ vi.mock('@/api/client', () => ({
 }))
 
 import TodayView from '@/views/TodayView.vue'
+import { RETRY_DELAYS_MS } from '@/composables/useRefreshOnResume'
+import { useAuthStore } from '@/stores/auth'
 import { NOW_INTERVAL_MS } from '@/composables/useNow'
 import { useServerStatusStore } from '@/stores/serverStatus'
 
@@ -218,12 +221,37 @@ describe('TodayView refreshing', () => {
     expect(rpc).not.toHaveBeenCalled()
   })
 
+  it('loads again when the token is renewed', async () => {
+    const auth = useAuthStore()
+    const session = { access_token: 'old', user: { id: 'u1' } } as Session
+    auth.session = session
+    const view = await mountView(candidate({ title: 'Old' }))
+    rpc.mockResolvedValue({ data: [candidate({ title: 'New' })], error: null })
+    auth.session = { ...session, access_token: 'new' }
+    await flushPromises()
+    expect(titles(view)).toEqual(['New'])
+  })
+
+  it('tries a failed refresh again by itself', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(NOON)
+    const view = await mountView(candidate({ title: 'Old' }))
+    rpc.mockResolvedValueOnce({ data: null, error: { message: 'down' } })
+    rpc.mockResolvedValue({ data: [candidate({ title: 'New' })], error: null })
+    comeToForeground()
+    await flushPromises()
+    expect(titles(view)).toEqual(['Old'])
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0)
+    expect(titles(view)).toEqual(['New'])
+  })
+
   it('stops refreshing once the screen is left', async () => {
     const view = await mountView(candidate({}))
     view.unmount()
     wrapper = null
     rpc.mockClear()
     comeToForeground()
+    await flushPromises()
     expect(rpc).not.toHaveBeenCalled()
   })
 })

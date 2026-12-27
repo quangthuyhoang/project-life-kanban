@@ -32,7 +32,7 @@ function loadBoard(): void {
 
 // Immediate, so the store drops another board's data before the first render.
 watch(() => props.projectId, loadBoard, { immediate: true })
-useRefreshOnResume(loadBoard)
+useRefreshOnResume(() => board.load(props.projectId))
 
 // Keep the current button visible when the row of buttons is wider than the screen.
 watch(currentIndex, (index) => {

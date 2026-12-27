@@ -330,6 +330,26 @@ describe('events for the same user', () => {
   )
 })
 
+describe('a renewed token for the same user', () => {
+  it('loads the list once more, without blanking it', async () => {
+    const view = await open('/today', 'alice errand')
+    const row = view.get('li').element
+    rpc.mockClear()
+    listener('TOKEN_REFRESHED', { ...sessionOf('alice'), access_token: 'renewed' })
+    await flushPromises()
+    expect(rpc).toHaveBeenCalledTimes(1)
+    expect(view.get('li').element).toBe(row)
+  })
+
+  it('is not what a change of user looks like: the new screen loads once', async () => {
+    await open('/today', 'alice errand')
+    rpc.mockClear()
+    emit('SIGNED_IN', 'bob')
+    await flushPromises()
+    expect(rpc).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('the rest of the rule', () => {
   it('forgets a rejected session but keeps what it knows about the server', async () => {
     await open('/today', 'alice errand')

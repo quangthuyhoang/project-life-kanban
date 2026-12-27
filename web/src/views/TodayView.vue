@@ -32,7 +32,7 @@ onMounted(() => {
   me.load().catch(() => undefined)
 })
 
-useRefreshOnResume(refresh)
+useRefreshOnResume(() => today.load())
 // An app left in the foreground past midnight gets no visibility event.
 watch(todayKey, refresh)
 </script>

@@ -17,6 +17,9 @@ declare module 'vue-router' {
 export function createAppRouter(history: RouterHistory): Router {
   const router = createRouter({
     history,
+    // Screens scroll the window, which keeps its offset across routes. A query or hash change stays
+    // on the same screen, so it must not move.
+    scrollBehavior: (to, from, saved) => (to.path === from.path ? false : (saved ?? { top: 0 })),
     routes: [
       { path: '/sign-in', name: 'sign-in', component: SignInView },
       {

@@ -8,6 +8,7 @@ import AppShell from '@/components/AppShell.vue'
 import UpdatePrompt from '@/components/UpdatePrompt.vue'
 import { useServerStatusPolling } from '@/composables/useServerStatusPolling'
 import { useSignOut } from '@/composables/useSignOut'
+import { DEFAULT_REDIRECT, toSafeRedirect } from '@/lib/redirect'
 import { useMeStore } from '@/stores/me'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import { useAuthStore } from '@/stores/auth'
@@ -38,10 +39,16 @@ const avatarUrl = computed(() =>
   meState.value?.status === 'ready' ? meState.value.data.avatar_url : null,
 )
 
-// The session can end without this tab navigating: signed out in another tab, or expired.
-watch(userId, (id) => {
-  if (id !== null || !hasShell.value) return
-  router.replace({ name: 'sign-in', query: { redirect: route.fullPath } }).catch(() => undefined)
+// The session can start or end without this tab navigating: signed in or out in another tab, or
+// expired. The route is watched too, since the session can be rejected before the first navigation
+// has arrived.
+watch([userId, () => route.name], ([id]) => {
+  if (id === null && hasShell.value) {
+    router.replace({ name: 'sign-in', query: { redirect: route.fullPath } }).catch(() => undefined)
+  } else if (id !== null && route.name === 'sign-in') {
+    // The saved redirect is left for the tab that is finishing the sign-in (AuthCallbackView).
+    router.replace(toSafeRedirect(route.query.redirect) ?? DEFAULT_REDIRECT).catch(() => undefined)
+  }
 })
 
 function retry(): void {

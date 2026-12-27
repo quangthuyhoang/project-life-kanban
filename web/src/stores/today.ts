@@ -16,20 +16,28 @@ export const useTodayStore = defineStore('today', () => {
   let latestRequest = 0
   let shownRequest = 0
 
-  /** Fetches or refreshes. Never goes back to loading, so a refresh is silent. */
-  async function load(): Promise<void> {
+  /**
+   * Fetches or refreshes. Never goes back to loading, so a refresh is silent. False means it failed
+   * and is worth trying again.
+   */
+  async function load(): Promise<boolean> {
     const request = ++latestRequest
     try {
       // No p_day: the database decides what "today" is in the profile's timezone.
-      const { data, error } = await supabase.rpc('today_candidates')
+      // As a GET (the function is stable), so postgrest-js retries a dropped request.
+      const { data, error } = await supabase.rpc('today_candidates', undefined, { get: true })
       if (error) throw error
-      if (request < shownRequest) return
+      if (request < shownRequest) return true
       shownRequest = request
       state.value = { status: 'ready', data }
+      return true
     } catch {
       // Keep a list already on screen; an outdated failure says nothing about newer requests.
-      if (request !== latestRequest || state.value.status === 'ready') return
-      state.value = { status: 'error', error: 'Could not load your Today list.' }
+      if (request !== latestRequest) return true
+      if (state.value.status !== 'ready') {
+        state.value = { status: 'error', error: 'Could not load your Today list.' }
+      }
+      return false
     }
   }
 
