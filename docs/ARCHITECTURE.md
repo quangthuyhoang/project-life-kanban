@@ -125,7 +125,7 @@ All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UT
 | `cards` | `id`, `project_id`, `column_id`, `title`, `body_md`, `position` (float), `priority` (0–3), `due_at`, `start_at`, `assignee_id`, `critical`, `critical_reason`, `source`, `external_ref`, `external_url`, `version`, `created_by`, `completed_at`, timestamps | `source` ∈ `manual, github_issue, gmail, gcal, claude`. Unique (`project_id`, `external_ref`). |
 | `card_events` | `id` (bigint identity), `card_id`, `project_id`, `actor_id`, `origin` (`user` \| `claude` \| `github` \| `system`), `kind`, `diff` (jsonb), `sync_state`, `attempts`, `last_error`, `created_at` | Activity feed **and** sync outbox. `actor_id` = the human the change is attributed to; `origin` = which channel made it. |
 | `comments` | `id`, `project_id`, `card_id`, `author_type` (`user` \| `claude`), `author_id`, `kind` (`note` \| `question` \| `answer`), `body`, `options` (jsonb), `answer_to`, `resolved_at` | Claude's questions + your answers. `project_id` is denormalized for RLS and Realtime filters. |
-| `today_items` | `user_id`, `day` (date), `card_id`, `rank`, `done_at` | PK (`user_id`, `day`, `card_id`). Personal; never shared. |
+| `today_items` | `user_id`, `day` (date), `card_id`, `rank`, `done_at`, `replica_id` | PK (`user_id`, `day`, `card_id`). Personal; never shared. `replica_id` is random and only there as the replica identity (§12). |
 | `integrations` | `id`, `project_id`, `provider` (`github`), `config` (jsonb: `repo`, `label_map`), `installation_id`, `cursor` (jsonb), `status`, `last_error` | One per linked repo. |
 | `webhook_deliveries` | `delivery_id` (PK), `event`, `received_at`, `processed_at`, `status` | Dedupe + debugging. |
 
@@ -285,19 +285,20 @@ web/src/
                 card writes are called through the board store's actions, not from screens
   stores/       auth · me · projects · board · projectAdmin (project and column writes) · today
                 · comments · activity (card_events) · failures (writes that failed out of sight)
-                · serverStatus (realtime planned)
+                · serverStatus
                 cardWrites, todayWrites and writeQueue are helpers for the write stores, not stores
                 appPinia.ts discards every store but auth and serverStatus when the user changes
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
                 useRefreshOnResume, useCurrentColumn, useIsOverflowing, useCardSheet, useCardRoute,
                 useDiscardQuestion, useCardThread, useActivityFeed, useSwipe, useBoardDrag,
                 useColumnDrag, useCardPlacement, useFrozenWhilePressed,
-                Realtime subscriptions
+                useLiveChannel with useProjectRealtime, useTodayRealtime, useProjectsRealtime
   lib/          pure helpers: dates (dates/timezones), priority, positions (midpoints),
                 permissions (mirrors §7 to disable controls), cardForm, projectForm, columnForm,
                 palette, projectTemplates, columnCategories, markdown (+ sanitizer),
                 todayList, todayOrder, boardDrop, dragOptions, activity (event → sentence), people,
-                uuid, fetchAllRows (pages past PostgREST's 1000-row cap)
+                uuid, fetchAllRows (pages past PostgREST's 1000-row cap), coalesce,
+                realtime (reconnect gate, socket recycling), realtimeEvents (payload checks)
                 + supabase.ts, the single Supabase client
   views/        TodayView · ProjectsView · BoardView (with BoardSettings) · SettingsView
                 FailureCentre (in the app shell; what was not saved)
@@ -310,7 +311,7 @@ web/src/
                 ClaudeQuestion · ProgressRing · MemberList · OfflineBanner
                 BottomSheet (shared modal sheet) · DiscardQuestion · CardBadges (due, critical, priority)
                 NewProjectSheet, ProjectSettingsSheet (with ProjectFields) · ColumnsSheet
-                PausedNotice
+                PausedNotice · StaleNotice
 ```
 
 **Mobile UX**
@@ -333,6 +334,16 @@ The lists are held still from the `pointerdown` on one until just after the fing
 **Comments** are read and written by the `comments` store, under the card's fields. They load when the sheet opens, without holding up the fields. A post or an edit of one's own note shows at once and is sent in turn per card; a post goes out under a client id, so the same text sent again is never a second note. An unanswered write is looked up before it is called failed. A failed one puts the text back in its box while the sheet shows that card, and otherwise goes to the `failures` store with "Try again" (an edit is not tried again over a later change) and "Open card", which puts the text back. Typed text lives in the store, survives the sheet switching its content, and counts as unsaved for the discard question. Every member may comment; paused changes and archived projects turn the box off. Comment text goes through the same sanitizing renderer as card notes.
 
 **Activity** is `card_events` read newest first, 25 at a time, keyset by `id`, with moves that only changed `position` filtered out in the query. `lib/activity.ts` turns a row into a sentence and takes anything: an unknown kind or an odd `diff` gives a general one. Names of columns and members are read alongside. It is shown per card (read when the part is opened), per project (a sheet from the board header, closed by Back) and as one line on Today, which is absent if it can't be read.
+
+**Live updates** use Realtime `postgres_changes`, so row-level security decides who receives an insert or update (no Realtime Authorization policies or private channels: those govern Broadcast and Presence). A screen keeps one channel: a board (`useProjectRealtime`: its cards, columns, comments, project row and members), Today (`useTodayRealtime`: cards, columns, projects, own memberships and `today_items`) and Projects (`useProjectsRealtime`). A card open on Today adds its project's channel.
+
+- *An event is a hint.* A card event that is complete and has a higher `version` is applied (gathered for 50 ms); everything else reads again through the stores' normal loads, which keep pending writes on top. Grouped reads are at most one in flight and one queued, 500 ms apart.
+- *Nothing is replayed*, so every (re)join reads once. After the network returns or a minute or more hidden, the channel is left and joined afresh on a new socket (a phone suspends the old one without saying so, and an idle tab should not hold a connection: the Free plan has 200). `useRefreshOnResume` waits up to 3 s for that join, so one return means one read. A renewed token reaches an open channel by itself (supabase-js calls `realtime.setAuth`). If Realtime can't connect, nothing is said and the app works as before.
+- *The open card:* when the board hears of a newer version that isn't the sheet's own write, an untouched form takes it in and lists what changed. A form with typed text stays on the version it showed, so the save is answered `409` and goes through the usual conflict flow; nothing is replaced unseen.
+- *Not live:* people's names and avatars, the project-activity sheet (read on opening and on resume), and deletions made by account removal beyond what the events below name.
+- *Limits (Free plan):* 100 messages a second per project. A category change or renumber of a large column sends one message per card per subscriber; past the limit Realtime disconnects, supabase-js reconnects and the rejoin reads everything once.
+
+**Stale screens.** When Today, a board or Projects still can't refresh after both retries, `StaleNotice` adds one line with the time of the last good load (below "Changes paused" when that shows, and then with the time only) and the load is tried again after 30 s, 1, 2 and then every 4 minutes while the page is visible.
 
 **Nothing fails silently.** A failed write is said by the sheet or form that made it. If that has gone (closed, navigated away, or closed because the user stopped being an owner), it goes into the `failures` store instead, and `FailureCentre` shows it in the app shell's header on every signed-in screen until dismissed or resolved: what was lost, with "Open card" (a failed save's text goes back into the form), "Try again" (an add, a create or a comment, under the same id; a pin or unpin), "Open board" or "Open Today". It is announced politely. The list and pending writes are in memory only, so the browser is asked to confirm before the page is left while either exists (iOS Safari ignores this), and it is cleared when the user changes. A new write path must report there too.
 
@@ -395,6 +406,7 @@ The worker runs **in-process** as an asyncio task. That's fine for one machine, 
 
 - Frontend ships only the Supabase **publishable** key (`VITE_SUPABASE_PUBLISHABLE_KEY`). Service-role key, GitHub App private key and webhook secret live in the home server's `.env`, which is never committed.
 - RLS on every table, tested with pgTAP (`supabase test db`) locally and in CI.
+- **Realtime applies no RLS to `DELETE` events.** Anyone subscribed to a published table, members or not, receives the replica identity of every deleted row (a signed-out client gets the event with nothing in it): the `id` of a card, comment, column or project, and `project_id` with `user_id` for a removed member. `today_items` uses a random `replica_id` as its identity, so its events name nothing. Never publish a table whose primary key says something, and never set `REPLICA IDENTITY FULL` on a published one (pgTAP checks both). `node scripts/check-realtime-privacy.mjs` checks what non-members and removed members receive, against local Supabase.
 - **Reads need a grant as well as a policy.** Hosted Supabase no longer grants `SELECT` on new tables, so a migration that adds a client-readable table must `grant select … to authenticated`. `anon` gets none.
 - **Funnel exposes only the API port.** Every route requires a Supabase JWT, an OAuth token or a valid webhook signature, except `/health`, the one unauthenticated route: it returns 200 `{status, db, env, version}`, or 503 with `db: "error"` when the database is unreachable. FastAPI `/docs` is disabled outside local dev.
 - Auth status codes: 401 = bad or missing token; 503 = the server cannot verify right now (JWKS unreachable). Clients must not sign out on 503. Client behaviour on 401: refresh the session once and retry; if the refresh is `invalid`, sign out; if the retry still gets 401 after a good refresh, the server rejected a session GoTrue just confirmed (wrong `SUPABASE_URL`, signing-key or issuer/audience mismatch), so the client treats the server as degraded and does not sign out. That state is sticky (`isSessionRejected` in the server-status store): `/health` 200 never clears it, only a successful authenticated call does, and Phase 1 writes must treat it as read-only. Issuer mismatches and JWKS failures are logged at WARNING (never the token); startup warns when a non-local env points at a loopback `SUPABASE_URL`. The web client binds each authenticated request to the user who started it: once someone else (or nobody) is signed in it sends, refreshes and retries nothing, leaves the server status alone and rejects a failed request with `UserChangedError`.

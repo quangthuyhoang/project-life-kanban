@@ -9,7 +9,9 @@ import type { Session } from '@supabase/supabase-js'
 const getSession = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/supabase', () => ({ supabase: { auth: { getSession } } }))
 
+import { expectReconnect } from '@/lib/realtime'
 import {
+  BACKGROUND_DELAYS_MS,
   RETRY_DELAYS_MS,
   RENEWAL_WAIT_MS,
   TOKEN_LOAD_INTERVAL_MS,
@@ -265,6 +267,105 @@ describe('useRefreshOnResume and a renewal that gets no answer', () => {
     await reconnect()
     await pass(RENEWAL_WAIT_MS - 1)
     expect(refresh).not.toHaveBeenCalled()
+    await pass(1)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('keeping at it', () => {
+  let resume: ReturnType<typeof useRefreshOnResume>
+
+  function start(keepTrying = true): void {
+    scope.stop()
+    scope = effectScope()
+    scope.run(() => (resume = useRefreshOnResume(refresh, { keepTrying })))
+    refresh.mockResolvedValue(false)
+  }
+
+  async function exhaust(): Promise<void> {
+    await reconnect()
+    await pass(FIRST_DELAY)
+    await pass(SECOND_DELAY)
+  }
+
+  it('says when it gave up, only after both retries', async () => {
+    start()
+    await reconnect()
+    await pass(FIRST_DELAY)
+    expect(resume.gaveUpAt.value).toBeNull()
+    await pass(SECOND_DELAY)
+    expect(resume.gaveUpAt.value).toBe(Date.now())
+  })
+
+  it('goes on further and further apart, the last wait repeating', async () => {
+    start()
+    await exhaust()
+    const gaveUp = resume.gaveUpAt.value
+    let calls = refresh.mock.calls.length
+    const last = BACKGROUND_DELAYS_MS.at(-1) ?? 0
+    for (const delay of [...BACKGROUND_DELAYS_MS, last, last]) {
+      await pass(delay - 1)
+      expect(refresh).toHaveBeenCalledTimes(calls)
+      await pass(1)
+      expect(refresh).toHaveBeenCalledTimes((calls += 1))
+    }
+    expect(resume.gaveUpAt.value).toBe(gaveUp)
+  })
+
+  it('stops, and takes it back, once a load succeeds', async () => {
+    start()
+    await exhaust()
+    refresh.mockResolvedValue(true)
+    await pass(BACKGROUND_DELAYS_MS[0] ?? 0)
+    expect(resume.gaveUpAt.value).toBeNull()
+    refresh.mockClear()
+    await pass(1_000_000)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('does not try while the page is hidden', async () => {
+    start()
+    await exhaust()
+    refresh.mockClear()
+    await setHidden(true)
+    await pass(1_000_000)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('does not go on unless asked to', async () => {
+    start(false)
+    await exhaust()
+    refresh.mockClear()
+    await pass(1_000_000)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('retries a failed reload, and frequent reloads do not restart the waits', async () => {
+    start()
+    for (let at = 0; at < FIRST_DELAY + SECOND_DELAY; at += 5_000) {
+      await resume.reload()
+      await pass(5_000)
+    }
+    expect(resume.gaveUpAt.value).not.toBeNull()
+  })
+
+  it('takes it back when a reload succeeds, and drops the retries', async () => {
+    start()
+    await exhaust()
+    refresh.mockResolvedValue(true)
+    await resume.reload()
+    expect(resume.gaveUpAt.value).toBeNull()
+    refresh.mockClear()
+    await pass(1_000_000)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('loads once a reconnecting channel is live, not before', async () => {
+    const channel = expectReconnect()
+    await reconnect()
+    await pass(10)
+    expect(refresh).not.toHaveBeenCalled()
+    channel.arrived()
     await pass(1)
     expect(refresh).toHaveBeenCalledTimes(1)
   })

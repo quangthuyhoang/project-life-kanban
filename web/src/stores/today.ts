@@ -89,6 +89,7 @@ export const useTodayStore = defineStore('today', () => {
   const auth = useAuthStore()
   const failures = useFailuresStore()
   const state = ref<TodayState>({ status: 'loading' })
+  const loadedAt = ref<Date | null>(null)
   const changes = shallowRef<readonly Change[]>([])
   const notice = shallowRef<TodayNotice | null>(null)
   const progress = shallowRef<readonly ProjectProgress[] | null>(null)
@@ -135,6 +136,7 @@ export const useTodayStore = defineStore('today', () => {
       changes.value = changes.value.filter(
         (change) => change.isHeld || change.settled === null || change.settled > since,
       )
+      loadedAt.value = new Date()
       state.value = { status: 'ready', data }
       return true
     } catch {
@@ -510,6 +512,7 @@ export const useTodayStore = defineStore('today', () => {
 
   return {
     state,
+    loadedAt,
     items,
     savingIds,
     notice,

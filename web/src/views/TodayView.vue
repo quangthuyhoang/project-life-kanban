@@ -15,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { VueDraggable } from 'vue-draggable-plus'
 import PausedNotice from '@/components/PausedNotice.vue'
+import StaleNotice from '@/components/StaleNotice.vue'
 import TodayActivity from '@/components/TodayActivity.vue'
 import TodayCardSheet from '@/components/TodayCardSheet.vue'
 import TodayItem from '@/components/TodayItem.vue'
@@ -25,6 +26,7 @@ import { useNow } from '@/composables/useNow'
 import { usePausedReason } from '@/composables/usePausedReason'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
+import { useTodayRealtime } from '@/composables/useTodayRealtime'
 import { dayKey, formatDay } from '@/lib/dates'
 import { DRAG_OPTIONS } from '@/lib/dragOptions'
 import { isDone, type Rows } from '@/lib/todayList'
@@ -70,8 +72,12 @@ function refresh(): Promise<boolean> {
 }
 
 function reload(): void {
-  refresh().catch(() => undefined)
+  resume.reload().catch(() => undefined)
 }
+
+// The channel first: see useLiveChannel.
+useTodayRealtime(() => resume.reload())
+const resume = useRefreshOnResume(refresh, { keepTrying: true })
 
 onMounted(() => {
   reload()
@@ -85,7 +91,6 @@ onBeforeUnmount(() => {
   today.dismissNotice()
 })
 
-useRefreshOnResume(refresh)
 // An app left in the foreground past midnight gets no visibility event.
 watch(todayKey, reload)
 
@@ -216,6 +221,13 @@ function isRefused(event: Event): boolean {
     <time :datetime="todayKey ?? undefined">{{ heading }}</time>
   </p>
   <PausedNotice :id="pausedNoticeId" :reason="pausedReason" />
+  <StaleNotice
+    v-if="state.status === 'ready'"
+    :gave-up-at="resume.gaveUpAt.value"
+    :loaded-at="today.loadedAt"
+    :is-paused="pausedReason !== null"
+    :time-zone="timezone"
+  />
 
   <div ref="container" class="max-w-2xl">
     <TodayProgress

@@ -269,6 +269,16 @@ export const useCommentsStore = defineStore('comments', () => {
     }
   }
 
+  /** Whether a sheet is showing this card's comments. */
+  function isShown(cardId: string): boolean {
+    return (held.get(cardId) ?? 0) > 0
+  }
+
+  /** Reads again the comments of every card shown, for changes made elsewhere. */
+  async function refreshShown(): Promise<void> {
+    await Promise.all([...held.keys()].filter(isShown).map(load))
+  }
+
   async function retry(cardId: string): Promise<void> {
     if (thread(cardId).status === 'error') setThread(cardId, { status: 'loading' })
     await load(cardId)
@@ -459,6 +469,8 @@ export const useCommentsStore = defineStore('comments', () => {
     box,
     load,
     retry,
+    isShown,
+    refreshShown,
     type,
     post,
     startEdit,

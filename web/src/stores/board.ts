@@ -143,6 +143,8 @@ export function byPosition(
 export const useBoardStore = defineStore('board', () => {
   const auth = useAuthStore()
   const state = ref<BoardState>({ status: 'loading' })
+  /** When the board on screen was last read in full. */
+  const loadedAt = ref<Date | null>(null)
 
   // Only the newest load may write, so a slow earlier board never replaces a later one.
   let latestRequest = 0
@@ -289,6 +291,7 @@ export const useBoardStore = defineStore('board', () => {
       const board = await fetchBoard(id, auth.user?.id ?? null)
       if (request !== latestRequest) return true
       shownId = id
+      loadedAt.value = new Date()
       state.value = board
         ? {
             status: 'ready',
@@ -489,6 +492,12 @@ export const useBoardStore = defineStore('board', () => {
     load,
     retry,
     refresh,
+    loadedAt,
+    /** Takes in a full card heard from elsewhere (composables/useProjectRealtime.ts). */
+    takeCard: accept,
+    /** Reads a card again without counting as a form having seen it (see `readCard`). */
+    peekCard: fetchCard,
+    isOwnChange: writes.isOwnChange,
     acceptProject,
     acceptColumn,
     readCard,

@@ -73,6 +73,8 @@ export interface CardWrites {
   now: () => number
   /** A form is about to read this card: it will have seen only what is answered by then. */
   markRead: (cardId: string) => void
+  /** Whether our own writes alone led from one version of a card to the other. */
+  isOwnChange: (cardId: string, from: number, to: number) => boolean
   create: (queue: string, created: BoardCard, send: () => Promise<Card>) => Promise<WriteResult>
   edit: (edit: Edit) => Promise<WriteResult>
   hasPending: (cardId: string) => boolean
@@ -156,6 +158,7 @@ export function createCardWrites(deps: Dependencies): CardWrites {
     savingIds: computed(() => new Set(queue.slow.value.map((write) => write.cardId))),
     tick,
     now: () => sequence,
+    isOwnChange: (cardId, from, to) => latestOwn(cardId, from, 0) >= to,
     markRead(cardId): void {
       readAt.set(cardId, tick())
     },

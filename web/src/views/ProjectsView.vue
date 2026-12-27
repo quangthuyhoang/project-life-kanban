@@ -6,8 +6,11 @@ import { storeToRefs } from 'pinia'
 import NewProjectSheet from '@/components/NewProjectSheet.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
 import ProjectList from '@/components/ProjectList.vue'
+import StaleNotice from '@/components/StaleNotice.vue'
 import { usePausedReason } from '@/composables/usePausedReason'
+import { useProjectsRealtime } from '@/composables/useProjectsRealtime'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
+import { useTimezone } from '@/composables/useTimezone'
 import { useAuthStore } from '@/stores/auth'
 import { useFailuresStore } from '@/stores/failures'
 import { useMeStore } from '@/stores/me'
@@ -85,18 +88,28 @@ onBeforeUnmount(() => {
   isShown = false
 })
 
+// The channel first: see useLiveChannel.
+useProjectsRealtime(() => reload())
+const { reload, gaveUpAt } = useRefreshOnResume(() => projects.load(), { keepTrying: true })
+const timezone = useTimezone()
+
 onMounted(() => {
-  projects.load().catch(() => undefined)
+  reload().catch(() => undefined)
   me.load().catch(() => undefined)
 })
-
-useRefreshOnResume(() => projects.load())
 </script>
 
 <template>
   <h1 class="text-2xl font-semibold">Projects</h1>
   <p class="mt-1 text-neutral-700 dark:text-neutral-300">{{ greeting }}</p>
   <PausedNotice :id="pausedNoticeId" :reason="pausedReason" />
+  <StaleNotice
+    v-if="projectsState.status === 'ready'"
+    :gave-up-at="gaveUpAt"
+    :loaded-at="projects.loadedAt"
+    :is-paused="pausedReason !== null"
+    :time-zone="timezone"
+  />
   <button
     type="button"
     aria-haspopup="dialog"

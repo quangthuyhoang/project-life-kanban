@@ -516,6 +516,7 @@ export type Database = {
           day: string
           done_at: string | null
           rank: number
+          replica_id: string
           user_id: string
         }
         ComputedFields: never
@@ -525,6 +526,7 @@ export type Database = {
           day: string
           done_at?: string | null
           rank: number
+          replica_id?: string
           user_id: string
         }
         Update: {
@@ -533,6 +535,7 @@ export type Database = {
           day?: string
           done_at?: string | null
           rank?: number
+          replica_id?: string
           user_id?: string
         }
         Relationships: [

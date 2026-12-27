@@ -6,6 +6,7 @@ import { storeToRefs } from 'pinia'
 import CardSheet from '@/components/CardSheet.vue'
 import { useCardRoute } from '@/composables/useCardRoute'
 import { useCardSheet } from '@/composables/useCardSheet'
+import { useProjectRealtime } from '@/composables/useProjectRealtime'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { useBoardStore } from '@/stores/board'
@@ -76,7 +77,14 @@ function loadBoard(): Promise<boolean> {
   return projectId.value === '' ? Promise.resolve(true) : board.load(projectId.value)
 }
 watch(projectId, () => loadBoard().catch(() => undefined), { immediate: true })
-useRefreshOnResume(() => (cardId.value === null ? Promise.resolve(true) : loadBoard()))
+// Only while a card is open: the list has its own channel. The channel first: see useLiveChannel.
+useProjectRealtime(
+  () => (cardId.value === null || projectId.value === '' ? null : projectId.value),
+  () => resume.reload(),
+)
+const resume = useRefreshOnResume(() =>
+  cardId.value === null ? Promise.resolve(true) : loadBoard(),
+)
 
 const shownBoard = computed(() => {
   const loaded = state.value

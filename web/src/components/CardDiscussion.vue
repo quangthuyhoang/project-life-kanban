@@ -4,6 +4,7 @@
 import { computed, ref, useId, watch } from 'vue'
 import ActivityFeed from '@/components/ActivityFeed.vue'
 import CardComments from '@/components/CardComments.vue'
+import { useBoardStore } from '@/stores/board'
 import { useCommentsStore } from '@/stores/comments'
 import type { Card } from '@/api/types'
 
@@ -14,9 +15,13 @@ const comments = useCommentsStore()
 const isShowingComments = ref(true)
 const isShowingActivity = ref(false)
 
+const board = useBoardStore()
 const count = computed(() => comments.comments(props.card.id).length)
-// A change to the card or a saved comment is one more thing that happened.
-const revision = computed(() => `${props.card.version}:${comments.saved}`)
+// A change to the card (here or elsewhere) or a comment is one more thing that happened.
+const revision = computed(() => {
+  const version = board.findCard(props.card.id)?.version ?? props.card.version
+  return `${version}:${comments.saved}:${count.value}`
+})
 
 // A failure said in a closed part would not be seen.
 watch(
