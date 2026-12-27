@@ -50,8 +50,10 @@ async function send(path: string, token: string | null, init: RequestInit = {}):
 
 async function endSession(): Promise<never> {
   await useAuthStore().signOut()
-  // Keep the current path so the user lands back here after signing in again.
-  await router.replace({ name: 'sign-in', query: { redirect: router.currentRoute.value.fullPath } })
+  // Keep the current path so the user lands back here after signing in again. App.vue may have
+  // left for sign-in already; repeating it would make sign-in its own redirect target.
+  const { name, fullPath } = router.currentRoute.value
+  if (name !== 'sign-in') await router.replace({ name: 'sign-in', query: { redirect: fullPath } })
   throw new ApiError(401, 'Session expired')
 }
 

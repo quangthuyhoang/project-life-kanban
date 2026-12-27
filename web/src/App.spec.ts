@@ -20,6 +20,7 @@ vi.mock('virtual:pwa-register/vue', () => ({
 vi.mock('@/api/client', () => ({ getHealth, getMe }))
 
 import App from '@/App.vue'
+import { useAuthStore } from '@/stores/auth'
 import { useServerStatusStore } from '@/stores/serverStatus'
 
 async function mountAt(path: string): Promise<{
@@ -36,6 +37,8 @@ async function mountAt(path: string): Promise<{
   })
   await router.push(path)
   const pinia = createPinia()
+  // These routes have no guard, so start the session as the real router would.
+  await useAuthStore(pinia).init()
   const wrapper = mount(App, { global: { plugins: [router, pinia] } })
   await flushPromises()
   return { wrapper, pinia }
@@ -43,7 +46,8 @@ async function mountAt(path: string): Promise<{
 
 beforeEach(() => {
   vi.clearAllMocks()
-  auth.getSession.mockResolvedValue({ data: { session: null }, error: null })
+  const session = { access_token: 't', user: { id: 'u1', email: 'a@b.co' } }
+  auth.getSession.mockResolvedValue({ data: { session }, error: null })
   auth.onAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } })
   getHealth.mockResolvedValue('online')
   getMe.mockResolvedValue({

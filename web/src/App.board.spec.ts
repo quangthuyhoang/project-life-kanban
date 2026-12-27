@@ -39,7 +39,7 @@ async function visit(path: string): Promise<{ router: Router; wrapper: ReturnTyp
 }
 
 function signIn(isSignedIn: boolean): void {
-  const session = isSignedIn ? { access_token: 't', user: { email: 'a@b.co' } } : null
+  const session = isSignedIn ? { access_token: 't', user: { id: 'u1', email: 'a@b.co' } } : null
   auth.getSession.mockResolvedValue({ data: { session }, error: null })
 }
 

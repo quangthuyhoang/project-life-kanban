@@ -97,6 +97,9 @@ export function createFakeDb() {
           request.filters[column] = value
           return builder
         },
+        is() {
+          return builder
+        },
         order(column: string) {
           request.order.push(column)
           return builder

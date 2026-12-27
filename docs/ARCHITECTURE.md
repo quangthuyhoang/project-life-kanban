@@ -271,6 +271,7 @@ web/src/
   main.ts · router.ts
   api/          client.ts (writes → FastAPI) + generated API and DB types
   stores/       auth · me · projects · board · today · serverStatus (realtime planned)
+                appPinia.ts discards every store but auth and serverStatus when the user changes
   composables/  shared stateful logic (useXxx), e.g. useTimezone, useNow, usePausedReason,
                 useRefreshOnResume, useCurrentColumn, useIsOverflowing, Realtime subscriptions
   lib/          pure helpers: dates (dates/timezones), priority, position midpoints,

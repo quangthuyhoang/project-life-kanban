@@ -227,3 +227,83 @@ describe('BoardView', () => {
     expect(scrollTo).toHaveBeenCalledWith({ left: COLUMN_WIDTH, behavior: 'auto' })
   })
 })
+
+describe('BoardView refreshing', () => {
+  function comeToForeground(): void {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  const cardReads = (): number => db.requests.filter((r) => r.table === 'cards').length
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['the page comes back to the foreground', comeToForeground],
+    ['the connection returns', () => window.dispatchEvent(new Event('online'))],
+  ])('refreshes when %s, keeping columns and scroll positions', async (_, resume) => {
+    const view = await mountView()
+    const list = view.get('section ul').element
+    const scroller = view.get('section').element.parentElement
+    if (!scroller) throw new Error('no scroller')
+    list.scrollTop = 120
+    scroller.scrollLeft = 300
+    db.tables.cards = [makeCard({ title: 'Fix the fence' })]
+
+    resume()
+    expect(view.find('[role="status"]').exists()).toBe(false)
+    await flushPromises()
+
+    expect(view.text()).toContain('Fix the fence')
+    expect(view.get('section ul').element).toBe(list)
+    expect(view.get('section').element.parentElement).toBe(scroller)
+    expect([list.scrollTop, scroller.scrollLeft]).toEqual([120, 300])
+  })
+
+  it('refreshes the project the route shows now', async () => {
+    const view = await mountView()
+    await view.setProps({ projectId: OTHER_PROJECT_ID })
+    await flushPromises()
+    db.requests.length = 0
+    comeToForeground()
+    await flushPromises()
+    const filters = db.requests.map((r) => r.filters.project_id ?? r.filters.id)
+    expect(new Set(filters)).toEqual(new Set([OTHER_PROJECT_ID]))
+  })
+
+  it('stops refreshing once the board is left', async () => {
+    const view = await mountView()
+    view.unmount()
+    wrapper = null
+    const before = cardReads()
+    comeToForeground()
+    await flushPromises()
+    expect(cardReads()).toBe(before)
+  })
+
+  it('refreshes an error silently, and shows loading on Retry', async () => {
+    db.intercept = () => Promise.resolve({ data: null, error: new Error('down'), count: null })
+    const view = await mountView()
+    comeToForeground()
+    expect(view.find('[role="status"]').exists()).toBe(false)
+    await flushPromises()
+    expect(view.find('[role="alert"]').exists()).toBe(true)
+
+    db.intercept = null
+    await view.get('button').trigger('click')
+    expect(view.find('[role="status"]').exists()).toBe(true)
+    await flushPromises()
+    expect(view.text()).toContain('Fix the gate')
+  })
+
+  it('keeps "not found" on screen when a refresh fails', async () => {
+    db.tables.projects = []
+    const view = await mountView()
+    db.intercept = () => Promise.resolve({ data: null, error: new Error('down'), count: null })
+    comeToForeground()
+    await flushPromises()
+    expect(view.text()).toContain('Board not found')
+  })
+})

@@ -8,6 +8,7 @@ import PausedNotice from '@/components/PausedNotice.vue'
 import { useCurrentColumn } from '@/composables/useCurrentColumn'
 import { useNow } from '@/composables/useNow'
 import { usePausedReason } from '@/composables/usePausedReason'
+import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { useBoardStore } from '@/stores/board'
 import { useMeStore } from '@/stores/me'
@@ -25,14 +26,13 @@ const scroller = useTemplateRef<HTMLElement>('scroller')
 const tabs = useTemplateRef<HTMLElement>('tabs')
 const { currentIndex, scrollToColumn, onScroll, onUserScroll } = useCurrentColumn(scroller)
 
+function loadBoard(): void {
+  board.load(props.projectId).catch(() => undefined)
+}
+
 // Immediate, so the store drops another board's data before the first render.
-watch(
-  () => props.projectId,
-  (projectId) => {
-    board.load(projectId).catch(() => undefined)
-  },
-  { immediate: true },
-)
+watch(() => props.projectId, loadBoard, { immediate: true })
+useRefreshOnResume(loadBoard)
 
 // Keep the current button visible when the row of buttons is wider than the screen.
 watch(currentIndex, (index) => {
@@ -79,7 +79,7 @@ onMounted(() => {
       <button
         type="button"
         class="min-h-11 rounded-lg border border-current px-4"
-        @click="board.load(projectId)"
+        @click="board.retry(projectId)"
       >
         Retry
       </button>

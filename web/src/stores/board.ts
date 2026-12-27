@@ -79,6 +79,8 @@ export const useBoardStore = defineStore('board', () => {
 
   // Only the newest load may write, so a slow earlier board never replaces a later one.
   let latestRequest = 0
+  // The project whose outcome (board, error or not found) is in `state`.
+  let shownId: string | null = null
 
   const cardsByColumn = computed<ReadonlyMap<string, readonly BoardCard[]>>(() => {
     const groups = new Map<string, BoardCard[]>()
@@ -91,7 +93,7 @@ export const useBoardStore = defineStore('board', () => {
     return groups
   })
 
-  /** Loads a board, or refreshes it in place when it is already the one shown. */
+  /** Loads a board, or refreshes it silently when it is already the one shown. */
   async function load(projectId: string): Promise<void> {
     const request = ++latestRequest
     if (!isUuid(projectId)) {
@@ -99,18 +101,26 @@ export const useBoardStore = defineStore('board', () => {
       return
     }
     const id = projectId.toLowerCase()
-    const isRefresh = state.value.status === 'ready' && state.value.project.id === id
+    const isRefresh = state.value.status !== 'loading' && shownId === id
     if (!isRefresh) state.value = { status: 'loading' }
     try {
       const board = await fetchBoard(id)
       if (request !== latestRequest) return
+      shownId = id
       state.value = board ? { status: 'ready', ...board } : { status: 'not-found' }
     } catch {
-      // A failed refresh keeps the board on screen (offline read-only).
+      // A failed refresh keeps what is on screen (offline read-only).
       if (request !== latestRequest || isRefresh) return
+      shownId = id
       state.value = { status: 'error', error: 'Could not load this board.' }
     }
   }
 
-  return { state, cardsByColumn, load }
+  /** Loads again after an error, showing the loading state since the user asked for it. */
+  async function retry(projectId: string): Promise<void> {
+    if (state.value.status === 'error') state.value = { status: 'loading' }
+    await load(projectId)
+  }
+
+  return { state, cardsByColumn, load, retry }
 })
