@@ -16,12 +16,11 @@ DATA_EXCEPTION_CLASS = "22"
 
 def _quoting_parts(error: BaseException) -> list[str]:
     """The pieces of a driver error's text that can contain values."""
-    if not isinstance(error, asyncpg.PostgresError | asyncpg.InterfaceError):
+    if not isinstance(error, asyncpg.PostgresError):
         return []
     parts = [getattr(error, "detail", None), getattr(error, "hint", None)]
     # asyncpg also raises class 22 itself, before sending, quoting the rejected argument.
-    sqlstate = str(getattr(error, "sqlstate", None))
-    if isinstance(error, asyncpg.InterfaceError) or sqlstate.startswith(DATA_EXCEPTION_CLASS):
+    if str(getattr(error, "sqlstate", None)).startswith(DATA_EXCEPTION_CLASS):
         parts.extend(error.args[:1])
     return [part for part in parts if isinstance(part, str) and part]
 
