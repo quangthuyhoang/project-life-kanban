@@ -3,20 +3,30 @@
 Only `committed_board` commits, and it removes what it made.
 """
 
+import asyncio
+import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import date
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.board_column import BoardColumn
 from app.models.card import Card, CardEvent
-from app.models.enums import EventOrigin, MemberRole, ProjectKind
+from app.models.enums import ColumnCategory, EventOrigin, MemberRole, ProjectKind
 from app.models.project import Project, ProjectMember
+from app.models.today_item import TodayItem
 from app.schemas.cards import CardCreate
 from app.services.cards import create_card
+
+# Long enough for an unblocked write to finish, so "still pending" means it is waiting on a lock.
+BLOCKED_AFTER_SECONDS = 0.5
+
+type Sessions = async_sessionmaker[AsyncSession]
+type Write = Callable[[AsyncSession], Awaitable[object]]
 
 
 @dataclass(frozen=True)
@@ -111,3 +121,64 @@ async def titles_in_order(session: AsyncSession, column_id: uuid.UUID) -> list[s
     """Card titles in a column, top to bottom."""
     query = select(Card.title).where(Card.column_id == column_id).order_by(Card.position, Card.id)
     return list(await session.scalars(query))
+
+
+async def make_inbox_card(
+    session: AsyncSession, user_id: uuid.UUID, category: ColumnCategory, **fields: object
+) -> Card:
+    """A card in the user's private Life Inbox, in its column of the given category."""
+    query = (
+        select(BoardColumn.project_id, BoardColumn.id)
+        .join(Project, Project.id == BoardColumn.project_id)
+        .where(
+            Project.created_by == user_id,
+            Project.is_private_inbox,
+            BoardColumn.category == category,
+        )
+    )
+    project_id, column_id = (await session.execute(query)).one()
+    data = CardCreate.model_validate({"title": "An inbox card", "column_id": column_id, **fields})
+    return await create_card(
+        session, user_id=user_id, origin=EventOrigin.USER, project_id=project_id, data=data
+    )
+
+
+async def today_pins(session: AsyncSession, user_id: uuid.UUID) -> list[TodayItem]:
+    """All of one user's pins, by day and rank."""
+    query = (
+        select(TodayItem)
+        .where(TodayItem.user_id == user_id)
+        .order_by(TodayItem.day, TodayItem.rank, TodayItem.card_id)
+        .execution_options(populate_existing=True)
+    )
+    return list(await session.scalars(query))
+
+
+async def today_titles(session: AsyncSession, user_id: uuid.UUID, day: date) -> set[str]:
+    """What today_candidates() returns to the user, called the way the web app calls it."""
+    claims = json.dumps({"sub": str(user_id), "role": "authenticated"})
+    await session.execute(
+        text("select set_config('request.jwt.claims', :claims, true)"), {"claims": claims}
+    )
+    await session.execute(text("set local role authenticated"))
+    rows = await session.execute(
+        text("select title from public.today_candidates(:day)"), {"day": day}
+    )
+    titles = set(rows.scalars())
+    await session.execute(text("reset role"))
+    return titles
+
+
+async def run_second_while_first_is_open(sessions: Sessions, first: Write, second: Write) -> object:
+    """Start `second` while `first` is uncommitted, check it waits, then return its result."""
+
+    async def in_transaction() -> object:
+        async with sessions.begin() as session:
+            return await second(session)
+
+    async with sessions.begin() as session:
+        await first(session)
+        task = asyncio.create_task(in_transaction())
+        done, _ = await asyncio.wait({task}, timeout=BLOCKED_AFTER_SECONDS)
+        assert not done
+    return await task

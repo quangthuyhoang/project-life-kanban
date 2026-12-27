@@ -5,7 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, status
 
 from app.models.enums import EventOrigin
-from app.routers.projects import ERROR_RESPONSES, Session, User
+from app.routers.common import ERROR_RESPONSES, Session, User
 from app.schemas.columns import ColumnCreate, ColumnOut, ColumnUpdate
 from app.services import columns
 

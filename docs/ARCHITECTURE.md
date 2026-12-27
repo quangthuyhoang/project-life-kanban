@@ -156,9 +156,13 @@ All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UT
 4. `critical` cards in U's inbox column
 5. `in_progress` cards assigned to U
 
+Left out: cards of archived projects, and cards U pinned to a later day than D (unless U also pinned them to D). That is how "move to tomorrow" works for cards the other rules would bring back.
+
 **Order:** U's manual `rank` for D first. Unranked cards follow, sorted by critical → due time → priority.
 
 **Implementation:** a Postgres function `today_candidates(day)` (security invoker, so RLS applies). The PWA calls it directly through Supabase; the MCP `get_today` tool calls the same function.
+
+**Writes** (`/api/today/items`) only ever touch the caller's own list. Pinning, ranking and unpinning need only project membership and write no `card_events`. *Done* completes the card with the usual role rules and sets the pin's `done_at` in one transaction; reopening a card clears `done_at` on everyone's pins. *Tomorrow* moves the pin to the next day and, if the card is due on or before D and the caller may edit it, moves the due date to that day at the same local time (a time the clocks skip is shifted by an hour, staying on that day).
 
 **Phone gestures:** drag to reorder · swipe right = done · swipe left = move to tomorrow · tap = card sheet.
 
@@ -304,7 +308,7 @@ api/app/
   errors.py        domain errors raised by services (routers/errors.py maps them)
   models/          SQLAlchemy models (mirror SQL migrations)
   schemas/         Pydantic request/response models
-  services/        projects · columns · cards · today · invites · comments   ← all business logic
+  services/        projects · columns · cards · today (+ today_marks) · invites · comments   ← all business logic
   routers/         thin REST layers over services
   mcp/server.py    MCP tools → services
   integrations/github/
@@ -315,7 +319,15 @@ supabase/tests/    pgTAP (`supabase test db`): schema, signup defaults, RLS, tod
 api/Dockerfile     same image runs at home now, on Fly.io later
 ```
 
-**Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). Every card, project and column write locks the project row (`FOR NO KEY UPDATE`), then the card (`FOR UPDATE`), then compares `version`. That order serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first. Account deletion locks the profile before the project, so it can deadlock with a card write (Postgres aborts one side, nothing is corrupted); whatever deletes accounts must retry on `40P01`. After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
+**Writes and transactions.** A service takes an `AsyncSession` plus the caller's user id and `origin` (never a request, so MCP and sync can call it), does its work and flushes, but never commits. The caller owns the transaction: a router wraps the call in `async with session.begin()`, so the change and its `card_events` rows commit together before the response is sent (code after a dependency's `yield` would run too late). After a renumber, a `moved` event records the requested position, not the stored one, so nothing may replay positions from `diff`.
+
+**Locks.** Every card, comment, project and column write locks the project row, then the card, then compares `version`. That serialises writes per project, so two moves into one column can't deadlock while renumbering; anything else that changes positions or columns must take the same project lock first. A person's Today writes are serialised too: each first takes an advisory lock on their user id (`pg_advisory_xact_lock`), then a `KEY SHARE` on their profile, and only then (for *done* and a due-date *tomorrow*) the project and card, and finally their pins for the day. Pin, unpin and a pin-only *tomorrow* take no project lock. The rules that keep these from deadlocking:
+
+- The advisory lock is only ever a transaction's first lock, so nothing can wait for it while holding something else. A caller must not write anything before a Today service call in the same transaction, or call one for two users.
+- Project and card rows are locked `FOR NO KEY UPDATE`. That still excludes other writers but lets the foreign key check of a new pin or event through, so adding a pin never waits for a card write (*done* and a due-date *tomorrow* are card writes themselves, and queue behind the project lock).
+- Several people's `today_items` rows are only locked together when cards reopen. Both sides lock in key order: a reopen by (`user_id`, `day`, `card_id`), a Today write all of one person's day by `card_id`.
+
+Account deletion locks the profile before the projects, so it can still deadlock with a card write (Postgres aborts one side, nothing is corrupted); whatever deletes accounts must retry on `40P01`. The `KEY SHARE` above means a person's own Today writes can't be that other side.
 
 **Archived projects** are read-only. `lock_project` enforces it for every board write (409 `project_archived`); only the project PATCH opts out, and only to unarchive. **Projects and columns** have no `version`: the last write wins. They write no `card_events`, except that moving a column into or out of the `done` category completes or reopens its cards in the same transaction. A project always keeps one `done` and one other column (`needs_done_column`, `needs_open_column`). A column's `slug` is set at creation and never changes.
 

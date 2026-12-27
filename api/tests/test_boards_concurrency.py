@@ -1,10 +1,9 @@
 """Concurrent project and column writes on separate real connections. Rows are deleted after."""
 
-import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from app.db import create_session_factory
 from app.errors import ConflictError
@@ -13,15 +12,16 @@ from app.schemas.columns import ColumnCreate, ColumnUpdate
 from app.schemas.projects import ProjectUpdate
 from app.services.columns import create_column, update_column
 from app.services.projects import update_project
-from tests.factories import Board, committed_board, make_card
+from tests.factories import (
+    Board,
+    Sessions,
+    Write,
+    committed_board,
+    make_card,
+    run_second_while_first_is_open,
+)
 
 pytestmark = pytest.mark.db
-
-# Long enough for an unblocked write to finish, so "still pending" means it is waiting on a lock.
-BLOCKED_AFTER_SECONDS = 0.5
-
-type Sessions = async_sessionmaker[AsyncSession]
-type Write = Callable[[AsyncSession], Awaitable[object]]
 
 
 @pytest.fixture
@@ -33,21 +33,6 @@ def sessions(db_engine: AsyncEngine) -> Sessions:
 async def board(sessions: Sessions) -> AsyncIterator[Board]:
     async with committed_board(sessions) as board:
         yield board
-
-
-async def run_second_while_first_is_open(sessions: Sessions, first: Write, second: Write) -> object:
-    """Start `second` while `first` is uncommitted, check it waits, then return its result."""
-
-    async def in_transaction() -> object:
-        async with sessions.begin() as session:
-            return await second(session)
-
-    async with sessions.begin() as session:
-        await first(session)
-        task = asyncio.create_task(in_transaction())
-        done, _ = await asyncio.wait({task}, timeout=BLOCKED_AFTER_SECONDS)
-        assert not done
-    return await task
 
 
 def add_column(board: Board, slugs: list[str]) -> Write:

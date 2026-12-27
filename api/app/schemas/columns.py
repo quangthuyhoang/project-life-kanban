@@ -15,8 +15,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from app.models.enums import ColumnCategory
-from app.schemas.cards import Position, _omit_default, _storable_text
-from app.schemas.projects import reject_null
+from app.schemas.common import Position, omit_default, reject_null, storable_text
 
 NAME_MAX_LENGTH = 40
 # The column is a Postgres integer.
@@ -25,7 +24,7 @@ MAX_WIP_LIMIT = 2**31 - 1
 Name = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX_LENGTH),
-    AfterValidator(_storable_text),
+    AfterValidator(storable_text),
 ]
 WipLimit = Annotated[int, Field(ge=1, le=MAX_WIP_LIMIT)]
 
@@ -49,11 +48,11 @@ class ColumnUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: Name | SkipJsonSchema[None] = Field(default=None, json_schema_extra=_omit_default)
+    name: Name | SkipJsonSchema[None] = Field(default=None, json_schema_extra=omit_default)
     category: ColumnCategory | SkipJsonSchema[None] = Field(
-        default=None, json_schema_extra=_omit_default
+        default=None, json_schema_extra=omit_default
     )
-    position: Position | SkipJsonSchema[None] = Field(default=None, json_schema_extra=_omit_default)
+    position: Position | SkipJsonSchema[None] = Field(default=None, json_schema_extra=omit_default)
     wip_limit: WipLimit | None = None
 
     _reject_null = field_validator("name", "category", "position", mode="before")(reject_null)

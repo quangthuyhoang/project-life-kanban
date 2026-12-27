@@ -13,7 +13,7 @@ from app.auth import create_jwk_client
 from app.config import Settings, get_settings
 from app.db import create_engine, create_session_factory
 from app.logging_config import configure_logging
-from app.routers import cards, columns, health, me, projects
+from app.routers import cards, columns, comments, health, me, projects, today
 from app.routers.errors import register_error_handlers
 
 log = logging.getLogger(__name__)
@@ -75,6 +75,8 @@ def create_app() -> FastAPI:
     app.include_router(cards.router)
     app.include_router(projects.router)
     app.include_router(columns.router)
+    app.include_router(comments.router)
+    app.include_router(today.router)
     register_error_handlers(app)
     return app
 
