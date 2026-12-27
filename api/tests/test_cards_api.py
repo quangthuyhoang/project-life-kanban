@@ -1,48 +1,19 @@
 """Card endpoints over HTTP: status codes, error bodies, validation and atomicity."""
 
 import uuid
-from collections.abc import AsyncIterator
 
 import pytest
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db import get_session
 from app.main import create_app
 from app.models.card import Card
 from app.models.enums import MemberRole
 from app.services import cards
-from tests.conftest import FakeJwkClient, TokenMinter, savepoint_session
-from tests.factories import Board, card_events, make_board, make_card
+from tests.conftest import TokenMinter, auth
+from tests.factories import Board, card_events, make_card
 
 pytestmark = pytest.mark.db
-
-
-@pytest.fixture
-async def board(db_session: AsyncSession) -> Board:
-    board = await make_board(db_session)
-    await db_session.commit()  # releases the savepoint so requests can see the rows
-    return board
-
-
-@pytest.fixture
-async def client(
-    db_connection: AsyncConnection, jwk_client: FakeJwkClient
-) -> AsyncIterator[AsyncClient]:
-    app = create_app()
-    app.state.jwk_client = jwk_client
-
-    async def rolled_back_session() -> AsyncIterator[AsyncSession]:
-        async with savepoint_session(db_connection) as session:
-            yield session
-
-    app.dependency_overrides[get_session] = rolled_back_session
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        yield client
-
-
-def auth(mint_token: TokenMinter, user_id: uuid.UUID) -> dict[str, str]:
-    return {"Authorization": f"Bearer {mint_token(user_id=user_id)}"}
 
 
 async def saved_card(db_session: AsyncSession, board: Board, column: str = "to-do") -> Card:

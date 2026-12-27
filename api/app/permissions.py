@@ -22,6 +22,8 @@ class Action(StrEnum):
     # Any move (column or position) that does not leave Pending approval.
     MOVE_CARD = "move_card"
     MOVE_OUT_OF_APPROVAL = "move_out_of_approval"
+    # Rename, recolour, archive and unarchive.
+    MANAGE_PROJECT = "manage_project"
     MANAGE_COLUMNS = "manage_columns"
     MANAGE_MEMBERS = "manage_members"
 

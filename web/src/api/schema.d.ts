@@ -24,6 +24,26 @@ export interface paths {
     patch: operations['update_card_api_cards__card_id__patch']
     trace?: never
   }
+  '/api/cards/{card_id}/comments': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Create Comment
+     * @description Add a note to a card.
+     */
+    post: operations['create_comment_api_cards__card_id__comments_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/cards/{card_id}/complete': {
     parameters: {
       query?: never
@@ -42,6 +62,46 @@ export interface paths {
     options?: never
     head?: never
     patch?: never
+    trace?: never
+  }
+  '/api/columns/{column_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    /**
+     * Update Column
+     * @description Rename, recategorise, move or limit a column.
+     */
+    patch: operations['update_column_api_columns__column_id__patch']
+    trace?: never
+  }
+  '/api/comments/{comment_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    /**
+     * Update Comment
+     * @description Edit your own note.
+     */
+    patch: operations['update_comment_api_comments__comment_id__patch']
     trace?: never
   }
   '/api/me': {
@@ -64,6 +124,46 @@ export interface paths {
     patch?: never
     trace?: never
   }
+  '/api/projects': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Create Project
+     * @description Create a project from a template and make the caller its owner.
+     */
+    post: operations['create_project_api_projects_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/projects/{project_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    /**
+     * Update Project
+     * @description Rename, restyle, archive or unarchive a project.
+     */
+    patch: operations['update_project_api_projects__project_id__patch']
+    trace?: never
+  }
   '/api/projects/{project_id}/cards': {
     parameters: {
       query?: never
@@ -78,6 +178,106 @@ export interface paths {
      * @description Create a card in a project.
      */
     post: operations['create_card_api_projects__project_id__cards_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/projects/{project_id}/columns': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Create Column
+     * @description Add a column to a project.
+     */
+    post: operations['create_column_api_projects__project_id__columns_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/today/items': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Pin Card
+     * @description Pin a card to a day, or re-rank it.
+     */
+    post: operations['pin_card_api_today_items_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/today/items/{day}/{card_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    /**
+     * Unpin Card
+     * @description Take a card off a day.
+     */
+    delete: operations['unpin_card_api_today_items__day___card_id__delete']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/today/items/{day}/{card_id}/done': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Finish Card
+     * @description Complete the card and check it off.
+     */
+    post: operations['finish_card_api_today_items__day___card_id__done_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/today/items/{day}/{card_id}/tomorrow': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Move To Tomorrow
+     * @description Move the card to the next day; the returned pin is the next day's.
+     */
+    post: operations['move_to_tomorrow_api_today_items__day___card_id__tomorrow_post']
     delete?: never
     options?: never
     head?: never
@@ -242,6 +442,140 @@ export interface components {
       version: number
     }
     /**
+     * ColumnCategory
+     * @description public.column_category
+     * @enum {string}
+     */
+    ColumnCategory:
+      'inbox' | 'backlog' | 'todo' | 'in_progress' | 'blocked' | 'pending_approval' | 'done'
+    /**
+     * ColumnCreate
+     * @description Body of POST /api/projects/{project_id}/columns.
+     */
+    ColumnCreate: {
+      category: components['schemas']['ColumnCategory']
+      /** Name */
+      name: string
+      /** Position */
+      position?: number | null
+    }
+    /**
+     * ColumnOut
+     * @description A full column.
+     */
+    ColumnOut: {
+      category: components['schemas']['ColumnCategory']
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Name */
+      name: string
+      /** Position */
+      position: number
+      /**
+       * Project Id
+       * Format: uuid
+       */
+      project_id: string
+      /** Slug */
+      slug: string
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string
+      /** Wip Limit */
+      wip_limit: number | null
+    }
+    /**
+     * ColumnUpdate
+     * @description Body of PATCH /api/columns/{column_id}: only the fields present are changed.
+     *
+     *     Read the changes with `model_dump(exclude_unset=True)`; null removes the WIP limit.
+     */
+    ColumnUpdate: {
+      /** Category */
+      category?: components['schemas']['ColumnCategory']
+      /** Name */
+      name?: string
+      /** Position */
+      position?: number
+      /** Wip Limit */
+      wip_limit?: number | null
+    }
+    /**
+     * CommentAuthor
+     * @description public.comment_author
+     * @enum {string}
+     */
+    CommentAuthor: 'user' | 'claude'
+    /**
+     * CommentCreate
+     * @description Body of POST /api/cards/{card_id}/comments.
+     */
+    CommentCreate: {
+      /** Body */
+      body: string
+    }
+    /**
+     * CommentKind
+     * @description public.comment_kind
+     * @enum {string}
+     */
+    CommentKind: 'note' | 'question' | 'answer'
+    /**
+     * CommentOut
+     * @description A comment on a card.
+     */
+    CommentOut: {
+      /** Author Id */
+      author_id: string | null
+      author_type: components['schemas']['CommentAuthor']
+      /** Body */
+      body: string
+      /**
+       * Card Id
+       * Format: uuid
+       */
+      card_id: string
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      kind: components['schemas']['CommentKind']
+      /**
+       * Project Id
+       * Format: uuid
+       */
+      project_id: string
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string
+    }
+    /**
+     * CommentUpdate
+     * @description Body of PATCH /api/comments/{comment_id}.
+     */
+    CommentUpdate: {
+      /** Body */
+      body: string
+    }
+    /**
      * ErrorDetail
      * @description What went wrong, safe to show to the user.
      */
@@ -283,6 +617,145 @@ export interface components {
       id: string
       /** Timezone */
       timezone: string
+    }
+    /**
+     * ProjectCreate
+     * @description Body of POST /api/projects.
+     */
+    ProjectCreate: {
+      /** Color */
+      color?: string | null
+      /** Icon */
+      icon?: string | null
+      /** Name */
+      name: string
+      template: components['schemas']['ProjectTemplate']
+    }
+    /**
+     * ProjectKind
+     * @description public.project_kind
+     * @enum {string}
+     */
+    ProjectKind: 'business' | 'personal'
+    /**
+     * ProjectOut
+     * @description A full project.
+     */
+    ProjectOut: {
+      /** Archived At */
+      archived_at: string | null
+      /** Color */
+      color: string
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string
+      /** Created By */
+      created_by: string | null
+      /** Icon */
+      icon: string | null
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Is Private Inbox */
+      is_private_inbox: boolean
+      kind: components['schemas']['ProjectKind']
+      /** Name */
+      name: string
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string
+    }
+    /**
+     * ProjectTemplate
+     * @description The column templates a new project can start from (create_default_columns).
+     * @enum {string}
+     */
+    ProjectTemplate: 'business' | 'family'
+    /**
+     * ProjectUpdate
+     * @description Body of PATCH /api/projects/{project_id}: only the fields present are changed.
+     *
+     *     Read the changes with `model_dump(exclude_unset=True)`; null clears the icon.
+     */
+    ProjectUpdate: {
+      /** Archived */
+      archived?: boolean
+      /** Color */
+      color?: string
+      /** Icon */
+      icon?: string | null
+      /** Name */
+      name?: string
+    }
+    /**
+     * TodayCardOut
+     * @description A pin together with its card, for the writes that can change both.
+     */
+    TodayCardOut: {
+      card: components['schemas']['CardOut']
+      item: components['schemas']['TodayItemOut']
+    }
+    /**
+     * TodayDone
+     * @description Body of POST /api/today/items/{day}/{card_id}/done.
+     */
+    TodayDone: {
+      /** Rank */
+      rank?: number | null
+      /** Version */
+      version: number
+    }
+    /**
+     * TodayItemOut
+     * @description One of the caller's pins.
+     */
+    TodayItemOut: {
+      /**
+       * Card Id
+       * Format: uuid
+       */
+      card_id: string
+      /**
+       * Day
+       * Format: date
+       */
+      day: string
+      /** Done At */
+      done_at: string | null
+      /** Rank */
+      rank: number
+    }
+    /**
+     * TodayPin
+     * @description Body of POST /api/today/items.
+     */
+    TodayPin: {
+      /**
+       * Card Id
+       * Format: uuid
+       */
+      card_id: string
+      /**
+       * Day
+       * Format: date
+       */
+      day: string
+      /** Rank */
+      rank?: number | null
+    }
+    /**
+     * TodayTomorrow
+     * @description Body of POST /api/today/items/{day}/{card_id}/tomorrow.
+     */
+    TodayTomorrow: {
+      /** Version */
+      version: number
     }
     /** ValidationError */
     ValidationError: {
@@ -328,6 +801,82 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['CardOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  create_comment_api_cards__card_id__comments_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        card_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CommentCreate']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['CommentOut']
         }
       }
       /** @description Missing or invalid access token */
@@ -458,6 +1007,158 @@ export interface operations {
       }
     }
   }
+  update_column_api_columns__column_id__patch: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        column_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ColumnUpdate']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ColumnOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  update_comment_api_comments__comment_id__patch: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        comment_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CommentUpdate']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['CommentOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
   read_me_api_me_get: {
     parameters: {
       query?: never
@@ -499,6 +1200,156 @@ export interface operations {
       }
     }
   }
+  create_project_api_projects_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProjectCreate']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ProjectOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  update_project_api_projects__project_id__patch: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ProjectUpdate']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ProjectOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
   create_card_api_projects__project_id__cards_post: {
     parameters: {
       query?: never
@@ -521,6 +1372,381 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['CardOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  create_column_api_projects__project_id__columns_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ColumnCreate']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ColumnOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  pin_card_api_today_items_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TodayPin']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['TodayItemOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  unpin_card_api_today_items__day___card_id__delete: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        day: string
+        card_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  finish_card_api_today_items__day___card_id__done_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        day: string
+        card_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TodayDone']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['TodayCardOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  move_to_tomorrow_api_today_items__day___card_id__tomorrow_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        day: string
+        card_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['TodayTomorrow']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['TodayCardOut']
         }
       }
       /** @description Missing or invalid access token */
