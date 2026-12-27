@@ -196,38 +196,66 @@ async def test_re_ranking_while_a_column_reopens_its_cards_does_not_deadlock(
     assert [(item.card_id, item.done_at) for item in pins] == [(high.id, None), (low.id, None)]
 
 
-async def test_unchecking_takes_the_rows_in_key_order(sessions: Sessions, board: Board) -> None:
+def lock_pin(card: Card) -> Write:
+    """Lock the card's pin, failing at once if another transaction holds it."""
+
+    async def write(session: AsyncSession) -> None:
+        await session.execute(
+            select(TodayItem.card_id)
+            .where(TodayItem.card_id == card.id)
+            .with_for_update(nowait=True)
+        )
+
+    return write
+
+
+async def pins_stored_high_key_first(
+    sessions: Sessions, board: Board, *, done: bool = False
+) -> tuple[Card, Card]:
+    """Two pins on one day, returned as (low, high) by card id.
+
+    The higher key is stored first, so reading them without an order would lock it first.
+    """
     low, high = await new_cards(sessions, board, 2)
     async with sessions.begin() as session:
-        # The higher key is stored first, so an unordered update would lock it first.
-        for card in (high, low):
+        for card, rank in ((high, 2000), (low, 1000)):
+            done_at = card.created_at if done else None
             session.add(
-                TodayItem(
-                    user_id=board.owner, day=DAY, card_id=card.id, rank=1, done_at=card.created_at
-                )
+                TodayItem(user_id=board.owner, day=DAY, card_id=card.id, rank=rank, done_at=done_at)
             )
             await session.flush()
+    return low, high
 
-    def lock(card: Card) -> Write:
-        async def write(session: AsyncSession) -> None:
-            await session.execute(
-                select(TodayItem.card_id)
-                .where(TodayItem.card_id == card.id)
-                .with_for_update(nowait=True)
-            )
 
-        return write
+async def assert_takes_low_before_high(
+    sessions: Sessions, low: Card, high: Card, write: Write
+) -> None:
+    """While the low row is held, `write` waits for it without having locked the high one."""
+    async with sessions.begin() as holder:
+        await lock_pin(low)(holder)
+        task = asyncio.create_task(commit(sessions, write))
+        done, _ = await asyncio.wait({task}, timeout=BLOCKED_AFTER_SECONDS)
+        assert not done
+        await commit(sessions, lock_pin(high))
+    await task
+
+
+async def test_unchecking_takes_the_rows_in_key_order(sessions: Sessions, board: Board) -> None:
+    low, high = await pins_stored_high_key_first(sessions, board, done=True)
 
     async def uncheck(session: AsyncSession) -> None:
         await clear_done_marks(session, [low.id, high.id])
 
-    async with sessions.begin() as holder:
-        await lock(low)(holder)
-        task = asyncio.create_task(commit(sessions, uncheck))
-        done, _ = await asyncio.wait({task}, timeout=BLOCKED_AFTER_SECONDS)
-        assert not done
-        await commit(sessions, lock(high))
-    await task
+    await assert_takes_low_before_high(sessions, low, high, uncheck)
+
+
+async def test_a_today_write_takes_the_days_rows_in_key_order(
+    sessions: Sessions, board: Board
+) -> None:
+    low, high = await pins_stored_high_key_first(sessions, board)
+    [third] = await new_cards(sessions, board, 1)
+
+    await assert_takes_low_before_high(sessions, low, high, pin(board.owner, third))
 
 
 @pytest.mark.parametrize("write", ["edit", "recategorise", "renumber"])

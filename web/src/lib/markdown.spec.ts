@@ -23,6 +23,12 @@ describe('renderNotes', () => {
     }
   })
 
+  it('keeps the number an ordered list starts at', () => {
+    expect(parse(renderNotes('3. three\n4. four')).querySelector('ol')?.getAttribute('start')).toBe(
+      '3',
+    )
+  })
+
   it('shows raw HTML as text', () => {
     const view = parse(renderNotes('<b>x</b> <script>alert(1)</script> <img src=x onerror=a()>'))
     expect(view.querySelector('b, script, img')).toBeNull()

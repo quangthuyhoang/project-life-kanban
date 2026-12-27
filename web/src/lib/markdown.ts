@@ -25,6 +25,8 @@ export function sanitizeHtml(html: string): string {
     FORBID_TAGS: ['img', 'style', 'form', 'input', 'button', 'textarea', 'select'],
     FORBID_ATTR: ['style'],
     ALLOWED_URI_REGEXP: SAFE_LINK,
+    // Not a link: without this the pattern above strips an ordered list's first number.
+    ADD_URI_SAFE_ATTR: ['start'],
   })
 }
 

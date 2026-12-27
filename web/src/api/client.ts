@@ -22,6 +22,10 @@ import type {
 export type ServerStatus = 'online' | 'degraded' | 'offline'
 
 const HEALTH_TIMEOUT_MS = 5_000
+// A home computer that is asleep, or a connection that has silently died, gives no answer at all.
+// A write takes milliseconds, so this only has to outlast a slow mobile network and a server that
+// is still waking; after it the user is told, rather than left looking at a change that isn't saved.
+export const REQUEST_TIMEOUT_MS = 20_000
 
 /**
  * status 0 means the network failed; 401 means the session is unusable; 503 means retry later.
@@ -197,6 +201,26 @@ function isMe(value: unknown): value is Me {
 }
 
 /**
+ * Runs `request` for at most REQUEST_TIMEOUT_MS, token refreshes and the response body included.
+ * Past that it is aborted, so nothing is sent late, and rejects like a network failure.
+ */
+async function withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  let timer: number | undefined
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = window.setTimeout(() => {
+      controller.abort()
+      reject(new ApiError(0, 'Timed out'))
+    }, REQUEST_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([request(controller.signal), late])
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+/**
  * Authenticated request to FastAPI. The body is validated by `parse` (which must throw on a bad
  * shape); a 204 or empty body is passed to it as `undefined`. Rejects with `UserChangedError` if
  * the user who called it is no longer the one signed in.
@@ -208,11 +232,13 @@ export function apiFetch<T>(
 ): Promise<T> {
   // Read now, while the caller's user is certainly the current one.
   const userId = useAuthStore().user?.id
-  return tracked(userId, async () => {
-    const response = await sendAuthenticated(path, init, userId)
-    if (!response.ok) throw await toApiError(response)
-    return parse(response.status === 204 ? undefined : await readJson(response))
-  })
+  return tracked(userId, () =>
+    withDeadline(async (signal) => {
+      const response = await sendAuthenticated(path, { ...init, signal }, userId)
+      if (!response.ok) throw await toApiError(response)
+      return parse(response.status === 204 ? undefined : await readJson(response))
+    }),
+  )
 }
 
 function parseMe(value: unknown): Me {
@@ -357,7 +383,8 @@ const WRITE_ERRORS: Readonly<Record<string, string>> = {
   invalid_assignee: 'That person is no longer a member of this project.',
   no_columns: 'This project has no columns to add a card to.',
   no_done_column: 'This project has no Done column.',
-  project_archived: 'This project is archived, so nothing was saved.',
+  project_archived: 'This project is archived. Nothing was saved.',
+  id_unavailable: 'That card could not be added. Try again.',
 }
 
 /** A sentence for the user about a failed card write. */

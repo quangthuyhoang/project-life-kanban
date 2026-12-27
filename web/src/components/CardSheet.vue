@@ -6,7 +6,6 @@ import BottomSheet from '@/components/BottomSheet.vue'
 import CardAddForm from '@/components/CardAddForm.vue'
 import CardFields from '@/components/CardFields.vue'
 import CardMoveList from '@/components/CardMoveList.vue'
-import CardNotes from '@/components/CardNotesLazy'
 import CardProblem from '@/components/CardProblem.vue'
 import type { CardDraft } from '@/lib/cardForm'
 import { canMoveCard, roleAllows } from '@/lib/permissions'
@@ -28,6 +27,8 @@ const props = defineProps<{
   isSaving: boolean
   isDirty: boolean
   addProblems: readonly string[]
+  /** The board itself is gone: keep what is on screen readable. */
+  isAccessLost: boolean
 }>()
 const isOpen = defineModel<boolean>('open', { required: true })
 const newTitle = defineModel<string>('newTitle', { required: true })
@@ -48,6 +49,14 @@ const moveButton = useTemplateRef<HTMLButtonElement>('moveButton')
 const moveList = useTemplateRef<InstanceType<typeof CardMoveList>>('moveList')
 const keepButton = useTemplateRef<HTMLButtonElement>('keepButton')
 
+// A save that was on its way has arrived, or the edit was undone: there is nothing to ask about.
+watch(
+  () => props.isDirty,
+  (isDirty) => {
+    if (!isDirty) isAskingDiscard.value = false
+  },
+)
+
 watch(isOpen, () => {
   view.value = 'card'
   isAskingDiscard.value = false
@@ -61,13 +70,15 @@ const column = computed(() => props.columns.find((c) => c.id === props.columnId)
 const paused = computed(() =>
   props.pausedReason ? `Changes paused: ${props.pausedReason}.` : null,
 )
-const cannotEdit = computed(
-  () =>
-    paused.value ??
-    (roleAllows(props.role, 'edit_card')
-      ? null
-      : 'Your role lets you read this card, not edit it.'),
-)
+const cannotEdit = computed(() => {
+  if (props.isAccessLost) {
+    return 'You no longer have access to this board. What you typed is still here to copy.'
+  }
+  if (paused.value) return paused.value
+  return roleAllows(props.role, 'edit_card')
+    ? null
+    : 'Your role lets you read this card, not edit it.'
+})
 
 function canMoveTo(target: BoardColumn): boolean {
   const source = column.value
@@ -80,6 +91,8 @@ const moveRefusal = computed(() =>
     : 'Your role does not allow moving this card.',
 )
 const cannotMove = computed(() => {
+  // One explanation for everything, not a second one about roles and columns.
+  if (props.isAccessLost) return cannotEdit.value
   if (paused.value) return paused.value
   const targets = props.columns.filter((c) => c.id !== props.columnId)
   return targets.some(canMoveTo) ? null : moveRefusal.value
@@ -88,6 +101,7 @@ const cannotMove = computed(() => {
 const doneColumn = computed(() => props.columns.find((c) => c.category === 'done') ?? null)
 const isDone = computed(() => column.value?.category === 'done')
 const cannotComplete = computed(() => {
+  if (props.isAccessLost) return cannotEdit.value
   if (paused.value) return paused.value
   if (!doneColumn.value) return 'This project has no Done column.'
   return canMoveTo(doneColumn.value) ? null : moveRefusal.value
@@ -209,7 +223,12 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
         >
           {{ cannotComplete }}
         </p>
-        <CardProblem v-if="problem && problem.area !== 'save'" :problem="problem" />
+        <CardProblem
+          v-if="problem && problem.area !== 'save'"
+          :problem="problem"
+          :has-typed-text="isDirty"
+          :can-save="cannotEdit === null"
+        />
       </div>
       <p v-if="cannotEdit" :id="cannotMove === cannotEdit ? `${id}-move` : undefined" :class="HINT">
         {{ cannotEdit }}
@@ -243,20 +262,12 @@ const HINT = 'text-sm text-neutral-700 dark:text-neutral-300'
         </div>
       </div>
       <div v-else class="flex flex-col gap-2">
-        <!-- Scrolls on its own, so a long explanation never pushes Save out of the sheet. -->
         <CardProblem
           v-if="problem?.area === 'save'"
           :problem="problem"
-          class="max-h-[30dvh] overflow-y-auto"
-        >
-          <p v-if="problem.changes.length">
-            Your text is kept.{{ cannotEdit ? '' : ' Save again to use it.' }}
-          </p>
-          <details v-if="problem.theirNotes !== null">
-            <summary class="min-h-11 content-center underline">Their notes</summary>
-            <CardNotes :source="problem.theirNotes" />
-          </details>
-        </CardProblem>
+          :has-typed-text="isDirty"
+          :can-save="cannotEdit === null"
+        />
         <p role="status" class="text-sm empty:hidden">{{ notice }}</p>
         <button
           type="submit"

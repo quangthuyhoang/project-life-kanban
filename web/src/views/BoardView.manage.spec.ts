@@ -228,7 +228,7 @@ it('learns that a project was archived elsewhere when a card write is refused', 
   await view.get('input[enterkeyhint="done"]').setValue('Milk')
   await view.get('dialog form').trigger('submit')
   await flushPromises()
-  expect(view.text()).toContain('This project is archived, so nothing was saved.')
+  expect(view.text()).toContain('This project is archived. Nothing was saved.')
   expect(view.text()).toContain('archived and read-only')
 })
 

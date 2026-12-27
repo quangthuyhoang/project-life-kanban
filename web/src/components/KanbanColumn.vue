@@ -14,6 +14,8 @@ defineProps<{
   canAdd?: boolean
   /** Why adding is off for now, as the id of the element that says so. */
   pausedNoticeId?: string | null
+  /** Cards whose save is slow. */
+  savingIds?: ReadonlySet<string>
 }>()
 const emit = defineEmits<{ open: [cardId: string]; add: [columnId: string] }>()
 
@@ -51,6 +53,7 @@ const isScrollable = useIsOverflowing(list)
           :is-done="card.completed_at !== null || column.category === 'done'"
           :timezone="timezone"
           :now="now"
+          :is-saving="savingIds?.has(card.id)"
           @open="emit('open', $event)"
         />
       </li>

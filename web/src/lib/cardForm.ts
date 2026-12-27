@@ -66,29 +66,49 @@ export function draftChanges(draft: CardDraft, card: Card, timeZone: string): Ca
   }
 }
 
-/**
- * The draft after the card went from `from` to `to` (or the timezone from `timeZone` to
- * `nextZone`): untouched fields follow, typed ones stay.
- */
-export function rebaseDraft(
-  draft: CardDraft,
-  from: Card,
-  to: Card,
-  timeZone: string,
-  nextZone: string = timeZone,
-): CardDraft {
-  const typed = differences(draft, toDraft(from, timeZone))
-  const next = toDraft(to, nextZone)
-  return {
-    title: typed.has('title') ? draft.title : next.title,
-    notes: typed.has('notes') ? draft.notes : next.notes,
-    dueDate: typed.has('due') ? draft.dueDate : next.dueDate,
-    dueTime: typed.has('due') ? draft.dueTime : next.dueTime,
-    priority: typed.has('priority') ? draft.priority : next.priority,
-    assigneeId: typed.has('assignee') ? draft.assigneeId : next.assigneeId,
-    isCritical: typed.has('critical') ? draft.isCritical : next.isCritical,
-    criticalReason: typed.has('reason') ? draft.criticalReason : next.criticalReason,
+type Parts = { -readonly [Key in keyof CardDraft]: CardDraft[Key] }
+
+/** Copies one field, or the pair of inputs that make up one, from `source` onto `target`. */
+function copyField(target: Parts, source: CardDraft, field: Field): void {
+  switch (field) {
+    case 'title':
+      target.title = source.title
+      return
+    case 'notes':
+      target.notes = source.notes
+      return
+    case 'due':
+      target.dueDate = source.dueDate
+      target.dueTime = source.dueTime
+      return
+    case 'priority':
+      target.priority = source.priority
+      return
+    case 'assignee':
+      target.assigneeId = source.assigneeId
+      return
+    case 'critical':
+      target.isCritical = source.isCritical
+      return
+    case 'reason':
+      target.criticalReason = source.criticalReason
+      return
+    default: {
+      const unknown: never = field
+      return unknown
+    }
   }
+}
+
+/** `next`, except that the fields typed since `seen` keep what was typed. */
+export function mergeDraft(draft: CardDraft, seen: CardDraft, next: CardDraft): CardDraft {
+  const merged: Parts = { ...next }
+  for (const field of differences(draft, seen)) copyField(merged, draft, field)
+  return merged
+}
+
+export function isSameDraft(a: CardDraft, b: CardDraft): boolean {
+  return differences(a, b).size === 0
 }
 
 export interface Names {
@@ -97,33 +117,34 @@ export interface Names {
   readonly timeZone: string
 }
 
-/** One sentence per thing that differs between two versions of a card. */
-export function describeChanges(from: Card, to: Card, names: Names): string[] {
+/** One sentence per thing that differs between two versions of a card, by field. */
+export function describeChanges(from: Card, to: Card, names: Names): ReadonlyMap<string, string> {
   const changed = differences(toDraft(from, names.timeZone), toDraft(to, names.timeZone))
-  const lines: string[] = []
+  const lines = new Map<string, string>()
   if (from.column_id !== to.column_id) {
     const column = names.columns.find((c) => c.id === to.column_id)
-    lines.push(column ? `Moved to ${column.name}.` : 'Moved to another column.')
+    lines.set('column', column ? `Moved to ${column.name}.` : 'Moved to another column.')
   }
-  if (changed.has('title')) lines.push(`Title is now “${to.title}”.`)
-  if (changed.has('notes')) lines.push('Notes were edited.')
+  if (changed.has('title')) lines.set('title', `Title is now “${to.title}”.`)
+  if (changed.has('notes')) lines.set('notes', 'Notes were edited.')
   if (changed.has('due')) {
     const due = to.due_at && describeDue(to.due_at, names.timeZone)
-    lines.push(due ? `Due date is now ${due.label}.` : 'Due date was removed.')
+    lines.set('due', due ? `Due date is now ${due.label}.` : 'Due date was removed.')
   }
   if (changed.has('priority')) {
-    lines.push(`Priority is now ${priorityLabel(to.priority) ?? 'none'}.`)
+    lines.set('priority', `Priority is now ${priorityLabel(to.priority) ?? 'none'}.`)
   }
   if (changed.has('assignee')) {
     const member = names.members.find((m) => m.userId === to.assignee_id)
     const who = to.assignee_id ? (member?.name ?? 'someone else') : 'nobody'
-    lines.push(`Assigned to ${who}.`)
+    lines.set('assignee', `Assigned to ${who}.`)
   }
   if (changed.has('critical')) {
-    lines.push(to.critical ? 'Marked critical.' : 'No longer marked critical.')
+    lines.set('critical', to.critical ? 'Marked critical.' : 'No longer marked critical.')
   }
   if (changed.has('reason')) {
-    lines.push(
+    lines.set(
+      'reason',
       to.critical_reason
         ? `Critical reason is now “${to.critical_reason}”.`
         : 'Critical reason was removed.',

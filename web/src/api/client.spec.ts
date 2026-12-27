@@ -1,5 +1,5 @@
 // Tests for the API client: bearer from the live session, 401 refresh/retry, 503, health mapping.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 const auth = vi.hoisted(() => ({
@@ -18,6 +18,7 @@ vi.mock('@/router', () => ({ router: routerMock }))
 
 import {
   ApiError,
+  REQUEST_TIMEOUT_MS,
   UserChangedError,
   apiFetch,
   completeCard,
@@ -475,5 +476,39 @@ describe('card writes', () => {
     fetchMock.mockResolvedValue(json(409, { detail }))
     const error: unknown = await completeCard('c1', 1).catch((e: unknown) => e)
     expect(describeWriteError(error)).toContain('changed somewhere else')
+  })
+})
+
+describe('a server that never answers', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['a read', () => getMe()],
+    ['a write', () => completeCard('c1', 1)],
+  ])('gives up on %s, aborting the request', async (_name, call) => {
+    let signal: AbortSignal | null | undefined
+    fetchMock.mockImplementation((_url, init) => {
+      signal = init?.signal
+      return new Promise(() => undefined)
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const result = call().catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1)
+    expect(signal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await result).toMatchObject({ status: 0 })
+    expect(signal?.aborted).toBe(true)
+    expect(useServerStatusStore().status).toBe('offline')
+  })
+
+  it('gives up on a body that stops arriving', async () => {
+    const stalled = new Response(new ReadableStream(), { status: 200 })
+    fetchMock.mockResolvedValue(stalled)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const result = getMe().catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    expect(await result).toMatchObject({ status: 0 })
   })
 })

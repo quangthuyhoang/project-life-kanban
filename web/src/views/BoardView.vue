@@ -13,6 +13,7 @@ import { storeToRefs } from 'pinia'
 import CardSheet from '@/components/CardSheet.vue'
 import KanbanColumn from '@/components/KanbanColumn.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
+import UnsavedNotice from '@/components/UnsavedNotice.vue'
 import { useCardSheet } from '@/composables/useCardSheet'
 import { useCurrentColumn } from '@/composables/useCurrentColumn'
 import { useNow } from '@/composables/useNow'
@@ -21,7 +22,7 @@ import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { roleAllows } from '@/lib/permissions'
 import { useAuthStore } from '@/stores/auth'
-import { useBoardStore } from '@/stores/board'
+import { useBoardStore, type Unsaved } from '@/stores/board'
 import { useMeStore } from '@/stores/me'
 import { useProjectAdminStore } from '@/stores/projectAdmin'
 import BoardSettings from '@/views/BoardSettings.vue'
@@ -30,7 +31,7 @@ const props = defineProps<{ projectId: string }>()
 
 const me = useMeStore()
 const board = useBoardStore()
-const { state, cardsByColumn } = storeToRefs(board)
+const { state, cardsByColumn, savingIds, unsaved } = storeToRefs(board)
 // The project and columns as shown: with the owner's changes still on their way.
 const { project, columns } = storeToRefs(useProjectAdminStore())
 const pausedReason = usePausedReason()
@@ -70,12 +71,14 @@ const sheet = useCardSheet({
 const { detail, problem, notice, isSaving, isDirty, newTitle, addProblems, boardProblem } = sheet
 const cardSheet = useTemplateRef<InstanceType<typeof CardSheet>>('cardSheet')
 
-// The card waits for the board's columns and role before it shows.
-const sheetDetail = computed(() =>
-  detail.value.status === 'ready' && state.value.status !== 'ready'
-    ? { status: state.value.status === 'error' ? ('error' as const) : ('loading' as const) }
-    : detail.value,
-)
+// The card waits for the board's columns and role before it shows. A board that has since gone
+// leaves the card as it was, read-only, so that typed text can still be copied.
+const sheetDetail = computed(() => {
+  if (detail.value.status !== 'ready') return detail.value
+  if (state.value.status === 'loading') return { status: 'loading' as const }
+  if (state.value.status === 'error') return { status: 'error' as const }
+  return detail.value
+})
 const openColumnId = computed(() => {
   if (detail.value.status !== 'ready') return null
   return board.findCard(detail.value.card.id)?.column_id ?? detail.value.card.column_id
@@ -116,10 +119,17 @@ function retrySheet(): void {
   sheet.retry()
 }
 
+function openUnsaved({ projectId, card }: Unsaved): void {
+  router.push({ path: `/projects/${projectId}`, query: { card: card.id } }).catch(() => undefined)
+}
+
 // Back, or leaving the board, is one more way of closing the sheet.
 function mayNavigate(): boolean {
   if (!isSheetOpen.value || !auth.isSignedIn) return true
-  return cardSheet.value?.requestClose() ?? true
+  const isAllowed = cardSheet.value?.requestClose() ?? true
+  // A refused step back leaves the sheet open, to be closed again later.
+  if (!isAllowed) isClosing = false
+  return isAllowed
 }
 onBeforeRouteUpdate((to, from) =>
   to.params.projectId === from.params.projectId && to.query.card === from.query.card
@@ -180,6 +190,14 @@ onMounted(() => {
   <h1 v-else class="text-2xl font-semibold">Board</h1>
   <PausedNotice :id="pausedNoticeId" :reason="pausedReason" />
   <BoardSettings :project-id="projectId" :paused-notice-id="pausedNoticeId" />
+  <p v-if="savingIds.size" role="status" class="mt-1 text-sm">Saving changes…</p>
+  <UnsavedNotice
+    v-for="entry in unsaved"
+    :key="entry.card.id"
+    :entry="entry"
+    @open="openUnsaved(entry)"
+    @dismiss="board.dropUnsaved(entry.card.id)"
+  />
   <div v-if="boardProblem" role="alert" class="mt-2 flex items-start justify-between gap-2">
     <p class="min-w-0 wrap-anywhere">{{ boardProblem }}</p>
     <button type="button" class="min-h-11 shrink-0 underline" @click="boardProblem = ''">
@@ -246,6 +264,7 @@ onMounted(() => {
           :now="now"
           :can-add="roleAllows(role, 'create_card')"
           :paused-notice-id="blockedReason ? pausedNoticeId : null"
+          :saving-ids="savingIds"
           @open="openCard"
           @add="addingColumnId = $event"
         />
@@ -268,6 +287,7 @@ onMounted(() => {
     :is-saving="isSaving"
     :is-dirty="isDirty"
     :add-problems="addProblems"
+    :is-access-lost="state.status === 'not-found'"
     @update:draft="sheet.setDraft"
     @save="sheet.save"
     @move="sheet.move"

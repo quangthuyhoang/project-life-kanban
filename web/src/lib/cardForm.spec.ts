@@ -1,6 +1,6 @@
 // Tests for the card form: what gets saved, keeping typed text and describing server changes.
 import { describe, expect, it } from 'vitest'
-import { describeChanges, draftChanges, rebaseDraft, toDraft } from '@/lib/cardForm'
+import { describeChanges, draftChanges, mergeDraft, toDraft } from '@/lib/cardForm'
 import { makeFullCard } from '@/stores/board.fixtures'
 
 const ZONE = 'America/Chicago'
@@ -29,11 +29,14 @@ describe('draftChanges', () => {
   })
 })
 
-describe('rebaseDraft', () => {
+describe('mergeDraft', () => {
   it('keeps typed fields and takes the others from the newer card', () => {
     const draft = { ...toDraft(card, ZONE), title: 'typed' }
     const newer = makeFullCard({ ...card, title: 'theirs', priority: 2, version: 2 })
-    expect(rebaseDraft(draft, card, newer, ZONE)).toMatchObject({ title: 'typed', priority: 2 })
+    expect(mergeDraft(draft, toDraft(card, ZONE), toDraft(newer, ZONE))).toMatchObject({
+      title: 'typed',
+      priority: 2,
+    })
   })
 })
 
@@ -55,7 +58,7 @@ describe('describeChanges', () => {
       members: [{ userId: 'u1', name: 'Ann' }],
       timeZone: ZONE,
     }
-    expect(describeChanges(card, newer, names)).toEqual([
+    expect([...describeChanges(card, newer, names).values()]).toEqual([
       'Moved to Done.',
       'Title is now “T”.',
       'Notes were edited.',
