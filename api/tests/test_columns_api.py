@@ -12,7 +12,7 @@ from app.models.card import Card
 from app.models.enums import ColumnCategory, EventKind, EventOrigin, MemberRole
 from app.services import cards
 from tests.conftest import TokenMinter, auth
-from tests.factories import Board, card_events, make_card
+from tests.factories import Board, card_events, make_board, make_card
 
 pytestmark = pytest.mark.db
 
@@ -97,7 +97,14 @@ async def test_missing_column_and_project_look_like_ones_the_caller_cannot_see(
         ("日本 plan", "plan"),
         ("🎉🎉", "column"),
         ("Готово", "column"),
+        ("Đang làm", "dang-lam"),
+        ("Đã xong", "da-xong"),
+        ("Smørrebrød", "smorrebrod"),
+        ("Łódź", "lodz"),
+        ("Æ œ Þ ð ı ħ ŧ ŋ ĸ", "ae-oe-th-d-i-h-t-ng-k"),
         ("Done", "done-2"),
+        # Every user's Life Inbox has this slug; only the project's own columns count.
+        ("Waiting", "waiting"),
     ],
 )
 async def test_create_derives_the_slug_from_the_name(
@@ -128,6 +135,19 @@ async def test_new_columns_go_last_unless_positioned(
 
     slugs = await slugs_in_order(db_session, board)
     assert (slugs[1], slugs[-1]) == ("second", "last")
+
+
+async def test_the_end_of_the_board_ignores_other_projects_columns(
+    client: AsyncClient, db_session: AsyncSession, board: Board, mint_token: TokenMinter
+) -> None:
+    elsewhere = await make_board(db_session)
+    far = await db_session.get_one(BoardColumn, elsewhere.columns["done"])
+    far.position = 90_000
+    await db_session.commit()
+
+    column = await add_column(client, board, auth(mint_token, board.owner))
+
+    assert column["position"] == 6000
 
 
 @pytest.mark.parametrize("via", ["create", "update"])

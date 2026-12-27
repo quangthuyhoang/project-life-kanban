@@ -21,6 +21,23 @@ from app.services.cards import apply_done_change
 from app.services.locks import lock_project
 
 FALLBACK_SLUG = "column"
+# Latin letters that NFKD leaves whole, so they would otherwise be dropped from slugs.
+ASCII_LETTERS = str.maketrans(
+    {
+        "æ": "ae",
+        "œ": "oe",
+        "þ": "th",
+        "ŋ": "ng",
+        "đ": "d",
+        "ð": "d",
+        "ħ": "h",
+        "ı": "i",
+        "ĸ": "k",
+        "ł": "l",
+        "ø": "o",
+        "ŧ": "t",
+    }
+)
 
 
 async def create_column(
@@ -136,4 +153,5 @@ def _slugify(name: str) -> str:
     """ASCII, lower case and hyphenated, as the board_columns check requires; accents dropped."""
     folded = unicodedata.normalize("NFKD", unicodedata.normalize("NFKD", name).casefold())
     plain = "".join(char for char in folded if not unicodedata.combining(char))
+    plain = plain.translate(ASCII_LETTERS)
     return re.sub(r"[^a-z0-9]+", "-", plain).strip("-") or FALLBACK_SLUG

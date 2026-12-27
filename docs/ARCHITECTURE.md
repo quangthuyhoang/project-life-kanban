@@ -177,6 +177,7 @@ Other members' cards show up in your Today view only when assigned to you. Your 
 | Comment / answer questions | ✓ | ✓ | ✓ | ✓ |
 | Create, edit, move cards | | | ✓ | ✓ |
 | Move cards **out of** Pending approval | | ✓ | | ✓ |
+| Rename, recolour, archive the project | | | | ✓ |
 | Manage columns + GitHub link | | | | ✓ |
 | Invite, change roles, remove members | | | | ✓ |
 
