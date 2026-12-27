@@ -8,12 +8,14 @@ import CardSheet from '@/components/CardSheet.vue'
 import KanbanColumn from '@/components/KanbanColumn.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
 import ProjectActivity from '@/components/ProjectActivity.vue'
+import StaleNotice from '@/components/StaleNotice.vue'
 import { useBoardDrag } from '@/composables/useBoardDrag'
 import { useCardRoute } from '@/composables/useCardRoute'
 import { useCardSheet } from '@/composables/useCardSheet'
 import { useCurrentColumn } from '@/composables/useCurrentColumn'
 import { useNow } from '@/composables/useNow'
 import { usePausedReason } from '@/composables/usePausedReason'
+import { useProjectRealtime } from '@/composables/useProjectRealtime'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
 import { roleAllows } from '@/lib/permissions'
@@ -95,17 +97,25 @@ function retrySheet(): void {
   sheet.retry()
 }
 
-function loadBoard(): void {
-  board.load(props.projectId).catch(() => undefined)
-}
+// The channel first: see useLiveChannel.
+useProjectRealtime(
+  () => props.projectId,
+  () => reload(),
+)
+const { reload, gaveUpAt } = useRefreshOnResume(() => board.load(props.projectId), {
+  keepTrying: true,
+})
 
 // Immediate, so the store drops another board's data before the first render.
-watch(() => props.projectId, loadBoard, { immediate: true })
+watch(
+  () => props.projectId,
+  () => reload().catch(() => undefined),
+  { immediate: true },
+)
 watch(
   () => props.projectId,
   () => (addingColumnId.value = null),
 )
-useRefreshOnResume(() => board.load(props.projectId))
 
 // Keep the current button visible when the row of buttons is wider than the screen.
 watch(currentIndex, (index) => {
@@ -150,6 +160,13 @@ onMounted(() => {
   <h1 v-else-if="state.status === 'not-found'" class="text-2xl font-semibold">Board not found</h1>
   <h1 v-else class="text-2xl font-semibold">Board</h1>
   <PausedNotice :id="pausedNoticeId" :reason="pausedReason" />
+  <StaleNotice
+    v-if="state.status === 'ready'"
+    :gave-up-at="gaveUpAt"
+    :loaded-at="board.loadedAt"
+    :is-paused="pausedReason !== null"
+    :time-zone="timezone"
+  />
   <BoardSettings :project-id="projectId" :paused-notice-id="pausedNoticeId" />
   <p v-if="savingIds.size || isSavingSettings" role="status" class="mt-1 text-sm">
     Saving changes…

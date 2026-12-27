@@ -16,15 +16,18 @@ import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { VueDraggable } from 'vue-draggable-plus'
 import PausedNotice from '@/components/PausedNotice.vue'
+import StaleNotice from '@/components/StaleNotice.vue'
 import TodayActivity from '@/components/TodayActivity.vue'
 import TodayCardSheet from '@/components/TodayCardSheet.vue'
 import TodayItem from '@/components/TodayItem.vue'
 import TodayProgress from '@/components/TodayProgress.vue'
 import UndoToast from '@/components/UndoToast.vue'
+import { useFrozenWhilePressed } from '@/composables/useFrozenWhilePressed'
 import { useNow } from '@/composables/useNow'
 import { usePausedReason } from '@/composables/usePausedReason'
 import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useTimezone } from '@/composables/useTimezone'
+import { useTodayRealtime } from '@/composables/useTodayRealtime'
 import { dayKey, formatDay } from '@/lib/dates'
 import { isDone, type Rows } from '@/lib/todayList'
 import { useMeStore } from '@/stores/me'
@@ -51,7 +54,9 @@ const announcement = ref('')
 const frozen = shallowRef<Rows | null>(null)
 const liftedId = ref<string | null>(null)
 
-const rows = computed(() => frozen.value ?? items.value)
+// Held from the press, ahead of the pick-up, so that a live change can't move a pressed row.
+const pressed = useFrozenWhilePressed(() => items.value)
+const rows = computed(() => frozen.value ?? pressed.shown.value)
 const doneCount = computed(() => items.value.filter(isDone).length)
 const todayKey = computed(() => dayKey(now.value, timezone.value))
 const heading = computed(() => formatDay(now.value, timezone.value))
@@ -63,8 +68,12 @@ function refresh(): Promise<boolean> {
 }
 
 function reload(): void {
-  refresh().catch(() => undefined)
+  resume.reload().catch(() => undefined)
 }
+
+// The channel first: see useLiveChannel.
+useTodayRealtime(() => resume.reload())
+const resume = useRefreshOnResume(refresh, { keepTrying: true })
 
 onMounted(() => {
   reload()
@@ -74,7 +83,6 @@ onMounted(() => {
 // An old Undo must not be waiting when the screen is opened again.
 onBeforeUnmount(() => today.dismissNotice())
 
-useRefreshOnResume(refresh)
 // An app left in the foreground past midnight gets no visibility event.
 watch(todayKey, reload)
 
@@ -174,6 +182,13 @@ function isMouseOffHandle(event: Event): boolean {
     <time :datetime="todayKey ?? undefined">{{ heading }}</time>
   </p>
   <PausedNotice :id="pausedNoticeId" :reason="pausedReason" />
+  <StaleNotice
+    v-if="state.status === 'ready'"
+    :gave-up-at="resume.gaveUpAt.value"
+    :loaded-at="today.loadedAt"
+    :is-paused="pausedReason !== null"
+    :time-zone="timezone"
+  />
 
   <div ref="container" class="max-w-2xl">
     <TodayProgress
@@ -227,6 +242,7 @@ function isMouseOffHandle(event: Event): boolean {
         :filter="isMouseOffHandle"
         :prevent-on-filter="false"
         :disabled="pausedReason !== null"
+        @pointerdown.capture="pressed.press"
         @update:model-value="onSorted"
         @choose="onChoose"
         @unchoose="onUnchoose"

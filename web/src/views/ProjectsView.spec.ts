@@ -13,6 +13,9 @@ const auth = vi.hoisted(() => ({
   onAuthStateChange: vi.fn(),
 }))
 const query = vi.hoisted(() => ({ result: vi.fn() }))
+const rt = await vi.hoisted(async () =>
+  (await import('@/lib/realtime.fixtures')).createFakeRealtime(),
+)
 vi.mock('@/lib/supabase', () => {
   const chain: Record<string, unknown> = {}
   chain.select = () => chain
@@ -20,7 +23,7 @@ vi.mock('@/lib/supabase', () => {
   chain.order = () => chain
   chain.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
     query.result().then(resolve, reject)
-  return { supabase: { auth, from: () => chain } }
+  return { supabase: { ...rt, auth, from: () => chain } }
 })
 const { getMe, createProject, updateProject, push } = vi.hoisted(() => ({
   getMe: vi.fn(),
@@ -431,5 +434,33 @@ describe('ProjectsView archived projects and new ones', () => {
     answer({ ...INBOX, id: 'new' })
     await flushPromises()
     expect(push).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProjectsView and live changes', () => {
+  it('reads the list again when a project changes', async () => {
+    Object.assign(useAuthStore(), { session: { user: { id: 'u1' }, access_token: 't' } })
+    const wrapper = await mountView()
+    query.result.mockResolvedValue({ data: [{ ...INBOX, name: 'Renamed' }], error: null })
+    rt.only().emit('projects', 'UPDATE', {})
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Renamed'))
+  })
+})
+
+describe('ProjectsView failing to refresh', () => {
+  it('says since when, keeping the list, until a load works again', async () => {
+    vi.useFakeTimers({ now: new Date('2026-12-26T12:00:00Z') })
+    const wrapper = await mountView()
+    query.result.mockResolvedValue({ data: null, error: { message: 'down' } })
+    window.dispatchEvent(new Event('online'))
+    for (const delay of [1, ...RETRY_DELAYS_MS]) await vi.advanceTimersByTimeAsync(delay)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Could not refresh. Last updated')
+    expect(wrapper.text()).toContain('Life Inbox')
+    query.result.mockResolvedValue({ data: [INBOX], error: null })
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Last updated')
+    vi.useRealTimers()
   })
 })

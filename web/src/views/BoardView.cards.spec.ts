@@ -914,8 +914,34 @@ describe('smaller rules of the sheet', () => {
 })
 
 describe('versions and leftovers', () => {
+  async function actOnSheet(action: string, version: number): Promise<void> {
+    if (action === 'Move') {
+      await tap('Move to…')
+      await tap('Review')
+      expect(updateCard).toHaveBeenCalledWith(CARD_ID, { column_id: 'review', version })
+    } else {
+      await tap('Complete')
+      expect(completeCard).toHaveBeenCalledWith(CARD_ID, version)
+    }
+  }
+
   it.each(['Move', 'Complete'])(
-    "sends the sheet's %s on the version the sheet shows, not the board's",
+    "sends the sheet's %s on the version the typed form is based on, not the board's",
+    async (action) => {
+      const moves = hold(updateCard)
+      const completions = hold(completeCard)
+      await visit()
+      await openCard()
+      await field('Title').setValue('Mine')
+      theirs({ title: 'Theirs' })
+      await useBoardStore().load(PROJECT_ID)
+      await actOnSheet(action, 1)
+      expect(moves.length + completions.length).toBe(1)
+    },
+  )
+
+  it.each(['Move', 'Complete'])(
+    'takes a newer card into an untouched form, and sends its %s on what it then shows',
     async (action) => {
       const moves = hold(updateCard)
       const completions = hold(completeCard)
@@ -923,14 +949,9 @@ describe('versions and leftovers', () => {
       await openCard()
       theirs({ title: 'Theirs' })
       await useBoardStore().load(PROJECT_ID)
-      if (action === 'Move') {
-        await tap('Move to…')
-        await tap('Review')
-        expect(updateCard).toHaveBeenCalledWith(CARD_ID, { column_id: 'review', version: 1 })
-      } else {
-        await tap('Complete')
-        expect(completeCard).toHaveBeenCalledWith(CARD_ID, 1)
-      }
+      await flushPromises()
+      expect(field('Title').element.value).toBe('Theirs')
+      await actOnSheet(action, 2)
       expect(moves.length + completions.length).toBe(1)
     },
   )

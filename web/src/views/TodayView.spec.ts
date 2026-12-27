@@ -11,7 +11,10 @@ import type { TodayCandidate } from '@/api/types'
 
 const db = await vi.hoisted(async () => (await import('@/stores/board.fixtures')).createFakeDb())
 const rpc = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/supabase', () => ({ supabase: { rpc, from: db.from } }))
+const rt = await vi.hoisted(async () =>
+  (await import('@/lib/realtime.fixtures')).createFakeRealtime(),
+)
+vi.mock('@/lib/supabase', () => ({ supabase: { ...rt, rpc, from: db.from } }))
 const getMe = vi.hoisted(() => vi.fn())
 vi.mock('@/api/client', async (original) => ({
   ...(await original<typeof import('@/api/client')>()),
@@ -36,6 +39,7 @@ import TodayView from '@/views/TodayView.vue'
 import { RETRY_DELAYS_MS } from '@/composables/useRefreshOnResume'
 import { useAuthStore } from '@/stores/auth'
 import { useFailuresStore } from '@/stores/failures'
+import { useTodayStore } from '@/stores/today'
 import { NOW_INTERVAL_MS } from '@/composables/useNow'
 import { useServerStatusStore } from '@/stores/serverStatus'
 
@@ -95,6 +99,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   setActivePinia(createPinia())
   db.reset()
+  rt.reset()
   progress = []
   getMe.mockResolvedValue({ timezone: 'America/Chicago' })
 })
@@ -564,5 +569,71 @@ describe('TodayView failures', () => {
     expect(useFailuresStore().list).toMatchObject([
       { kind: 'pin', projectId: 'p1', title: 'Order boxes', isPinned: false },
     ])
+  })
+})
+
+describe('TodayView and live changes', () => {
+  beforeAll(() => {
+    HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+      this.setAttribute('open', '')
+    }
+    HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+      this.removeAttribute('open')
+    }
+  })
+  afterAll(() => {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+    Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
+  })
+
+  it('holds a pressed list still until the finger lifts', async () => {
+    const view = await mountView(candidate({ title: 'First' }))
+    view.get('ol').element.dispatchEvent(new Event('pointerdown'))
+    serves(candidate({ card_id: 'c2', title: 'Arrived' }), candidate({ title: 'First' }))
+    await useTodayStore().load()
+    await flushPromises()
+    expect(titles(view)).toEqual(['First'])
+    vi.useRealTimers()
+    window.dispatchEvent(new Event('mouseup'))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(titles(view)).toEqual(['Arrived', 'First'])
+  })
+
+  it('reads the list again when an event says so', async () => {
+    useAuthStore().session = { user: { id: 'u1' }, access_token: 't' } as Session
+    const view = await mountView(candidate({ title: 'First' }))
+    serves(candidate({ title: 'Renamed elsewhere' }))
+    rt.only().emit('cards', 'UPDATE', { id: 'c1' })
+    await vi.waitFor(() => expect(titles(view)).toEqual(['Renamed elsewhere']))
+  })
+
+  it('listens to the project of a card that is open, and to no other', async () => {
+    useAuthStore().session = { user: { id: 'u1' }, access_token: 't' } as Session
+    db.tables.projects = [{ ...makeProject() }]
+    db.tables.board_columns = [makeColumn()]
+    db.tables.cards = [{ ...makeFullCard() }]
+    await mountView(candidate({ card_id: CARD_ID, project_id: PROJECT_ID }))
+    expect(rt.open()).toHaveLength(1)
+    await router.push({ query: { card: CARD_ID } })
+    await flushPromises()
+    const filters = rt.open().flatMap((channel) => channel.bindings.map((b) => b.filter.filter))
+    expect(filters).toContain(`project_id=eq.${PROJECT_ID}`)
+    await router.push({ query: {} })
+    await flushPromises()
+    expect(rt.open()).toHaveLength(1)
+  })
+
+  it('says since when it has been failing to refresh', async () => {
+    vi.useFakeTimers({ now: NOON })
+    const view = await mountView(candidate({ title: 'First' }))
+    rpc.mockResolvedValue({ data: null, error: { message: 'down' } })
+    comeToForeground()
+    for (const delay of [1, ...RETRY_DELAYS_MS]) await vi.advanceTimersByTimeAsync(delay)
+    await flushPromises()
+    expect(view.text()).toContain('Could not refresh. Last updated 12:00 PM.')
+    serves(candidate({ title: 'First' }))
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushPromises()
+    expect(view.text()).not.toContain('Last updated')
   })
 })

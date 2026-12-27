@@ -39,6 +39,7 @@ function toState(all: readonly ProjectSummary[]): ProjectsState {
 export const useProjectsStore = defineStore('projects', () => {
   const auth = useAuthStore()
   const state = ref<ProjectsState>({ status: 'loading' })
+  const loadedAt = ref<Date | null>(null)
   // Only the newest load may write, so one started before a change can't undo it.
   let latestRequest = 0
 
@@ -56,6 +57,7 @@ export const useProjectsStore = defineStore('projects', () => {
       if (error) throw error
       if (request !== latestRequest) return true
       const userId = auth.user?.id
+      loadedAt.value = new Date()
       state.value = toState(
         data.map(({ project_members: members, ...project }) => ({
           ...project,
@@ -98,5 +100,5 @@ export const useProjectsStore = defineStore('projects', () => {
     load().catch(() => undefined)
   }
 
-  return { state, load, retry, accept }
+  return { state, loadedAt, load, retry, accept }
 })

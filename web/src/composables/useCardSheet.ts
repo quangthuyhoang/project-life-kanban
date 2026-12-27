@@ -44,6 +44,8 @@ export interface SheetProblem {
   readonly changes: readonly string[]
   /** The server's notes, when typed ones are about to replace them. */
   readonly theirNotes: string | null
+  /** What saving does with typed text now, when it isn't simply "again". */
+  readonly saveHint?: string
 }
 
 interface Failure {
@@ -107,6 +109,9 @@ const SENT_AS: Readonly<Record<string, keyof CardChanges>> = {
 
 const NO_CHANGES: Unresolved = { lines: new Map(), notes: null }
 
+/** Neutral about who: it may have been the same person on another device. */
+export const CHANGED_ELSEWHERE = 'This card has changed since you opened it.'
+
 /** Without what the write itself asked for: a save its edits, a move or completion the column. */
 function notOurs(changed: Unresolved, saved: CardChanges | null): Unresolved {
   const isOurs = (field: string): boolean => {
@@ -126,6 +131,8 @@ export function useCardSheet(target: Target): CardSheet {
   const unresolved = shallowRef<Unresolved>(NO_CHANGES)
   /** The form as last sent, while that save is on its way. */
   const inFlight = shallowRef<CardDraft | null>(null)
+  /** What changed elsewhere while the card was open, until the user saves or discards. */
+  const incoming = shallowRef<Unresolved>(NO_CHANGES)
   const notice = ref('')
   const savingCount = ref(0)
   const adding = useCardAdd(target)
@@ -136,6 +143,7 @@ export function useCardSheet(target: Target): CardSheet {
   function reset(): void {
     failure.value = null
     unresolved.value = NO_CHANGES
+    incoming.value = NO_CHANGES
     inFlight.value = null
     notice.value = ''
     savingCount.value = 0
@@ -225,6 +233,41 @@ export function useCardSheet(target: Target): CardSheet {
     return { lines, notes: lines.has('notes') ? after.notes : null }
   }
 
+  /**
+   * The board has heard of a newer version than the form is based on. A form with nothing typed
+   * takes it in. One with typed text stays on the version the user saw, so that saving is refused
+   * and shows theirs before anything of theirs can be replaced.
+   */
+  async function hearOfChange(): Promise<void> {
+    const opened = session
+    const current = detail.value
+    if (current.status !== 'ready') return
+    const { id, version } = current.card
+    const heard = board.findCard(id)?.version ?? 0
+    // Our own write brings the card with its answer, and is no news to the user.
+    if (heard <= version || savingCount.value > 0 || board.hasPendingWrites(id)) return
+    if (board.isOwnChange(id, version, heard)) return
+    const next = await board.peekCard(id).catch(() => null)
+    const now = detail.value
+    if (opened !== session || !next || now.status !== 'ready' || savingCount.value > 0) return
+    if (next.version <= now.card.version) return
+    const lines = describeChanges(now.card, next, {
+      columns: board.state.status === 'ready' ? board.state.columns : [],
+      members: now.members,
+      timeZone: now.timeZone,
+    })
+    const isTyped = Object.keys(changes.value).length > 0
+    // Nothing the form shows differs (its position, say): there is nothing to replace.
+    if (!isTyped || lines.size === 0) absorb(next)
+    const notes = lines.has('notes') ? toDraft(next, now.timeZone).notes : null
+    // With typed text the lines are all that differs from the form's card, so they replace.
+    const earlier = isTyped ? NO_CHANGES : incoming.value
+    incoming.value = {
+      lines: new Map([...earlier.lines, ...lines]),
+      notes: notes ?? earlier.notes,
+    }
+  }
+
   function remember(changed: Unresolved): void {
     unresolved.value = {
       lines: new Map([...unresolved.value.lines, ...changed.lines]),
@@ -287,6 +330,7 @@ export function useCardSheet(target: Target): CardSheet {
       const changed = absorb(saved, sent)
       if (sent) inFlight.value = null
       if (area === 'save') {
+        incoming.value = NO_CHANGES
         unresolved.value = NO_CHANGES
         failure.value = null
       } else if (failure.value?.area !== 'save') {
@@ -329,9 +373,39 @@ export function useCardSheet(target: Target): CardSheet {
     return Object.keys(changes.value).length > 0
   })
 
+  watch(
+    () => {
+      const current = detail.value
+      if (current.status !== 'ready') return null
+      const { id } = current.card
+      const heard = board.findCard(id)?.version
+      // Looked at again when a write of ours is answered, and when typed text is taken back.
+      return `${heard}:${savingCount.value}:${board.hasPendingWrites(id)}:${isDirty.value}`
+    },
+    () => {
+      hearOfChange().catch(() => undefined)
+    },
+  )
+
   const problem = computed((): SheetProblem | null => {
     const current = detail.value
-    if (!failure.value || current.status !== 'ready') return null
+    if (current.status !== 'ready') return null
+    if (!failure.value) {
+      const { lines, notes } = incoming.value
+      if (lines.size === 0) return null
+      const isOverwriting = notes !== null && current.draft.notes !== notes
+      return {
+        area: 'save',
+        message: CHANGED_ELSEWHERE,
+        changes: [...lines.values()],
+        theirNotes: isDirty.value && isOverwriting ? notes : null,
+        // A form left on the older card is refused once, which shows theirs again.
+        saveHint:
+          (board.findCard(current.card.id)?.version ?? 0) > current.card.version
+            ? 'Saving will ask you first.'
+            : 'Save to use it.',
+      }
+    }
     const { area, message, isStale } = failure.value
     const { lines, notes } = unresolved.value
     const isOverwriting = notes !== null && current.draft.notes !== notes

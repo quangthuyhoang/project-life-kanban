@@ -2,7 +2,7 @@
 -- Runs in a transaction that is rolled back, so the test data never persists.
 begin;
 
-select plan(39);
+select plan(41);
 
 -- Fixtures: users A and B (the signup trigger creates their profiles and inboxes) --------------
 
@@ -87,8 +87,35 @@ select is(
 select is(
   (select string_agg(tablename::text, ',' order by tablename::text collate "C")
    from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public'),
-  'board_columns,cards,comments,project_members,projects',
-  'the Realtime publication contains exactly the five board tables'
+  'board_columns,cards,comments,project_members,projects,today_items',
+  'the Realtime publication contains exactly the five board tables and today_items'
+);
+
+-- Realtime applies no row-level security to DELETE events: each subscriber gets the deleted row's
+-- replica identity, so these are what anyone at all can learn from one.
+select is(
+  (select string_agg(identity, ' ' order by identity collate "C") from (
+     select c.relname::text || '(' || string_agg(a.attname::text, ',' order by a.attname::text collate "C") || ')'
+       as identity
+     from pg_publication_tables t
+     join pg_class c on c.oid = format('%I.%I', t.schemaname, t.tablename)::regclass
+     join pg_index i on i.indrelid = c.oid
+       and case c.relreplident when 'd' then i.indisprimary when 'i' then i.indisreplident end
+     join pg_attribute a on a.attrelid = c.oid and a.attnum = any (i.indkey)
+     where t.pubname = 'supabase_realtime' and t.schemaname = 'public'
+     group by c.relname
+   ) as published),
+  'board_columns(id) cards(id) comments(id) project_members(project_id,user_id) projects(id) today_items(replica_id)',
+  'a DELETE event names only ids, and nothing about whose Today item it was'
+);
+
+-- REPLICA IDENTITY FULL would put whole rows in the change stream.
+select is(
+  (select count(*) from pg_publication_tables t
+   join pg_class c on c.oid = format('%I.%I', t.schemaname, t.tablename)::regclass
+   where t.pubname = 'supabase_realtime' and c.relreplident not in ('d', 'i')),
+  0::bigint,
+  'no published table has a full or empty replica identity'
 );
 
 select ok(

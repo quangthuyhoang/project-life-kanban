@@ -21,7 +21,9 @@ defineProps<{
     <ul>
       <li v-for="line in problem.changes" :key="line">{{ line }}</li>
     </ul>
-    <p v-if="hasTypedText">Your text is kept.{{ canSave ? ' Save again to use it.' : '' }}</p>
+    <p v-if="hasTypedText">
+      Your text is kept.{{ canSave ? ` ${problem.saveHint ?? 'Save again to use it.'}` : '' }}
+    </p>
     <!-- Open from the start: notes must have been shown before a save can replace them. -->
     <details v-if="problem.theirNotes !== null" open>
       <summary class="min-h-11 content-center underline">Their notes</summary>
