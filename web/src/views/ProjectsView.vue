@@ -7,6 +7,7 @@ import NewProjectSheet from '@/components/NewProjectSheet.vue'
 import PausedNotice from '@/components/PausedNotice.vue'
 import ProjectList from '@/components/ProjectList.vue'
 import { usePausedReason } from '@/composables/usePausedReason'
+import { useRefreshOnResume } from '@/composables/useRefreshOnResume'
 import { useAuthStore } from '@/stores/auth'
 import { useMeStore } from '@/stores/me'
 import { useProjectAdminStore } from '@/stores/projectAdmin'
@@ -74,6 +75,8 @@ onMounted(() => {
   projects.load().catch(() => undefined)
   me.load().catch(() => undefined)
 })
+
+useRefreshOnResume(() => projects.load())
 </script>
 
 <template>
@@ -109,7 +112,7 @@ onMounted(() => {
       <button
         type="button"
         class="min-h-11 rounded-lg border border-current px-4"
-        @click="projects.load()"
+        @click="projects.retry()"
       >
         Retry
       </button>

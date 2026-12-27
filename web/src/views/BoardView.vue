@@ -151,7 +151,7 @@ watch(
     boardProblem.value = ''
   },
 )
-useRefreshOnResume(loadBoard)
+useRefreshOnResume(() => board.load(props.projectId))
 
 // Keep the current button visible when the row of buttons is wider than the screen.
 watch(currentIndex, (index) => {

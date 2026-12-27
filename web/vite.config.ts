@@ -60,6 +60,7 @@ export default defineConfig({
   server: { port: 5173 },
   test: {
     environment: 'jsdom',
+    setupFiles: ['./src/testSetup.ts'],
     // Dummy public values so the suite never depends on a developer's gitignored .env.local.
     env: {
       // Unlike the zones the specs mock, so a test can't pass by falling back to the machine's.

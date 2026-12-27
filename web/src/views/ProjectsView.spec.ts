@@ -1,6 +1,11 @@
 // Tests for ProjectsView: Supabase list under all four states, independent of /api/me.
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount as mountComponent, RouterLinkStub } from '@vue/test-utils'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  enableAutoUnmount,
+  flushPromises,
+  mount as mountComponent,
+  RouterLinkStub,
+} from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 const auth = vi.hoisted(() => ({
@@ -44,6 +49,7 @@ vi.mock('@/api/client', () => ({
 }))
 
 import ProjectsView from '@/views/ProjectsView.vue'
+import { RETRY_DELAYS_MS } from '@/composables/useRefreshOnResume'
 import { useAuthStore } from '@/stores/auth'
 import { useServerStatusStore } from '@/stores/serverStatus'
 
@@ -67,6 +73,9 @@ async function mountView(): Promise<ReturnType<typeof mount>> {
   await flushPromises()
   return wrapper
 }
+
+// Every mounted view listens to the window, so none may outlive its test.
+enableAutoUnmount(afterEach)
 
 beforeAll(() => {
   HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
@@ -135,6 +144,40 @@ describe('ProjectsView', () => {
     const wrapper = await mountView()
     expect(wrapper.get('[role="alert"]').text()).toContain('Could not load your projects')
     await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Life Inbox')
+  })
+
+  it('refreshes when the connection returns, without announcing loading', async () => {
+    const wrapper = await mountView()
+    query.result.mockResolvedValue({ data: [{ ...INBOX, name: 'Renamed' }], error: null })
+    window.dispatchEvent(new Event('online'))
+    expect(wrapper.find('[role="status"]').exists()).toBe(false)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Renamed')
+  })
+
+  it('tries a failed refresh again by itself', async () => {
+    vi.useFakeTimers()
+    query.result.mockResolvedValueOnce({ data: null, error: { message: 'boom' } })
+    const wrapper = await mountView()
+    query.result.mockResolvedValueOnce({ data: null, error: { message: 'boom' } })
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+    // Still the error: an automatic attempt must not flash the loading state.
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0] ?? 0)
+    expect(wrapper.text()).toContain('Life Inbox')
+    vi.useRealTimers()
+  })
+
+  it('keeps the list when a load started before it fails afterwards', async () => {
+    let fail: (value: unknown) => void = () => undefined
+    query.result.mockReturnValueOnce(new Promise((resolve) => (fail = resolve)))
+    const wrapper = mount(ProjectsView)
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+    fail({ data: null, error: { message: 'late' } })
     await flushPromises()
     expect(wrapper.text()).toContain('Life Inbox')
   })

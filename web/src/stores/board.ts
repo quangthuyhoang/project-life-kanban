@@ -282,12 +282,15 @@ export const useBoardStore = defineStore('board', () => {
     state.value = { ...board, cards: board.cards.filter((card) => card.id !== cardId) }
   }
 
-  /** Loads a board, or refreshes it silently when it is already the one shown. */
-  async function load(projectId: string): Promise<void> {
+  /**
+   * Loads a board, or refreshes it silently when it is already the one shown. False means it failed
+   * and is worth trying again.
+   */
+  async function load(projectId: string): Promise<boolean> {
     const request = ++latestRequest
     if (!isUuid(projectId)) {
       state.value = { status: 'not-found' }
-      return
+      return true
     }
     const id = projectId.toLowerCase()
     const isRefresh = state.value.status !== 'loading' && shownId === id
@@ -295,7 +298,7 @@ export const useBoardStore = defineStore('board', () => {
     const since = writes.now()
     try {
       const board = await fetchBoard(id, auth.user?.id ?? null)
-      if (request !== latestRequest) return
+      if (request !== latestRequest) return true
       shownId = id
       state.value = board
         ? {
@@ -304,11 +307,15 @@ export const useBoardStore = defineStore('board', () => {
             cards: withAnswers(board.cards, id, since),
           }
         : { status: 'not-found' }
+      return true
     } catch {
       // A failed refresh keeps what is on screen (offline read-only).
-      if (request !== latestRequest || isRefresh) return
-      shownId = id
-      state.value = { status: 'error', error: 'Could not load this board.' }
+      if (request !== latestRequest) return true
+      if (!isRefresh) {
+        shownId = id
+        state.value = { status: 'error', error: 'Could not load this board.' }
+      }
+      return false
     }
   }
 

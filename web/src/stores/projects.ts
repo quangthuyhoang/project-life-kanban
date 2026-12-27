@@ -42,9 +42,9 @@ export const useProjectsStore = defineStore('projects', () => {
   // Only the newest load may write, so one started before a change can't undo it.
   let latestRequest = 0
 
-  async function load(): Promise<void> {
+  /** Fetches or refreshes without going back to loading. False means it failed. */
+  async function load(): Promise<boolean> {
     const request = ++latestRequest
-    if (state.value.status === 'error') state.value = { status: 'loading' }
     try {
       const { data, error } = await supabase
         .from('projects')
@@ -54,7 +54,7 @@ export const useProjectsStore = defineStore('projects', () => {
         .order('is_private_inbox', { ascending: false })
         .order('name')
       if (error) throw error
-      if (request !== latestRequest) return
+      if (request !== latestRequest) return true
       const userId = auth.user?.id
       state.value = toState(
         data.map(({ project_members: members, ...project }) => ({
@@ -62,11 +62,22 @@ export const useProjectsStore = defineStore('projects', () => {
           isOwner: members.some((member) => member.user_id === userId && member.role === 'owner'),
         })),
       )
+      return true
     } catch {
-      // Keep what we already show (offline read-only); only a first load becomes an error.
-      if (request !== latestRequest || state.value.status === 'ready') return
-      state.value = { status: 'error', error: 'Could not load your projects.' }
+      if (request !== latestRequest) return true
+      // Keep what we already show (offline read-only), even if another load delivered it while
+      // this one was out; only a screen without a list becomes an error.
+      if (state.value.status !== 'ready') {
+        state.value = { status: 'error', error: 'Could not load your projects.' }
+      }
+      return false
     }
+  }
+
+  /** Loads again after an error, showing the loading state since the user asked for it. */
+  async function retry(): Promise<void> {
+    if (state.value.status === 'error') state.value = { status: 'loading' }
+    await load()
   }
 
   /** Takes in a project the server returned from a write, then reads the list again. */
@@ -87,5 +98,5 @@ export const useProjectsStore = defineStore('projects', () => {
     load().catch(() => undefined)
   }
 
-  return { state, load, accept }
+  return { state, load, retry, accept }
 })

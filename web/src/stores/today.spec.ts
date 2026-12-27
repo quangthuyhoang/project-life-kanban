@@ -32,11 +32,12 @@ beforeEach(() => {
 })
 
 describe('today store', () => {
-  it('calls today_candidates without a day and keeps the returned order', async () => {
+  it('calls today_candidates as a GET without a day and keeps the returned order', async () => {
     rpc.mockResolvedValue(ok('b', 'c', 'a'))
     const store = useTodayStore()
     await store.load()
-    expect(rpc.mock.calls).toEqual([['today_candidates']])
+    // A GET is what postgrest-js retries when the connection drops.
+    expect(rpc.mock.calls).toEqual([['today_candidates', undefined, { get: true }]])
     expect(shownIds(store)).toEqual(['b', 'c', 'a'])
   })
 
