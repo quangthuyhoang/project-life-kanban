@@ -39,20 +39,25 @@ interface Point {
   readonly id?: number
   readonly pointerType?: string
   readonly isPrimary?: boolean
+  /** When, in ms. By default the finger moves slowly, so that only distance counts. */
+  readonly at?: number
 }
+
+let clock = 0
 
 function pointer(type: string, point: Point): void {
   const { x, y = 300, id = 1, pointerType = 'touch', isPrimary = true } = point
-  view.element.dispatchEvent(
-    new PointerEvent(type, {
-      bubbles: true,
-      clientX: x,
-      clientY: y,
-      pointerId: id,
-      pointerType,
-      isPrimary,
-    }),
-  )
+  clock = point.at ?? clock + 1000
+  const event = new PointerEvent(type, {
+    bubbles: true,
+    clientX: x,
+    clientY: y,
+    pointerId: id,
+    pointerType,
+    isPrimary,
+  })
+  Object.defineProperty(event, 'timeStamp', { value: clock })
+  view.element.dispatchEvent(event)
 }
 
 /** A finger down at the first point, through the others, and up at the last. */
@@ -86,10 +91,58 @@ describe('swiping', () => {
   it.each([
     ['right past the threshold', [{ x: 100 }, { x: 120 }, { x: 200 }], ['done']],
     ['left past the threshold', [{ x: 200 }, { x: 180 }, { x: 100 }], ['tomorrow']],
-    ['below the threshold', [{ x: 100 }, { x: 190 }], []],
+    ['slowly, below the threshold', [{ x: 100 }, { x: 165 }], []],
+    ['slowly, just past the threshold', [{ x: 100 }, { x: 174 }], ['done']],
+    [
+      'with a quick flick',
+      [
+        { x: 300, at: 5000 },
+        { x: 280, at: 5030 },
+        { x: 240, at: 5080 },
+      ],
+      ['tomorrow'],
+    ],
+    [
+      'with a twitch, however quick',
+      [
+        { x: 300, at: 5000 },
+        { x: 285, at: 5010 },
+        { x: 276, at: 5015 },
+      ],
+      [],
+    ],
+    [
+      'quickly at first, then holding still',
+      [
+        { x: 300, at: 5000 },
+        { x: 240, at: 5080 },
+        { x: 240, at: 5600 },
+      ],
+      [],
+    ],
+    [
+      'far, then flicked back',
+      [
+        { x: 300, at: 5000 },
+        { x: 150, at: 5200 },
+        { x: 190, at: 5240 },
+      ],
+      [],
+    ],
     ['far and then back', [{ x: 100 }, { x: 250 }, { x: 120 }], []],
     ['downwards first, then sideways', [{ x: 100 }, { x: 104, y: 315 }, { x: 250, y: 315 }], []],
-    ['diagonally', [{ x: 100 }, { x: 115, y: 312 }, { x: 250, y: 420 }], []],
+    [
+      'in an arc, as a thumb does',
+      [{ x: 300 }, { x: 285, y: 312 }, { x: 150, y: 400 }],
+      ['tomorrow'],
+    ],
+    ['steeply at first, then sideways', [{ x: 100 }, { x: 112, y: 315 }, { x: 250, y: 330 }], []],
+    ['more down than sideways', [{ x: 100 }, { x: 112, y: 315 }, { x: 220, y: 440 }], []],
+    [
+      'sideways with a wobble at the start',
+      [{ x: 300 }, { x: 288 }, { x: 284, y: 320 }, { x: 180, y: 325 }],
+      ['tomorrow'],
+    ],
     [
       'sideways, then turning into a scroll',
       [{ x: 100 }, { x: 140 }, { x: 150, y: 400 }, { x: 260, y: 400 }],

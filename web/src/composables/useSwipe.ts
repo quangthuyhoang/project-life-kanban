@@ -1,17 +1,23 @@
-// A sideways swipe on a list row. Anything that looks like scrolling wins, also halfway through, and
-// starts at the screen's edges are left to iOS's "back" gesture. Put `touch-action: pan-y` on the
-// element, or the browser takes sideways movements for itself.
+// A sideways swipe on a list row: a long one, or a quick flick. Anything more up and down than
+// sideways is scrolling and wins, also halfway through, and starts at the screen's edges are left to
+// the phone's "back" gesture. Put `touch-action: pan-y` on the element, or the browser takes
+// sideways movements for itself.
 import { onScopeDispose, ref, type Ref } from 'vue'
 
 export type SwipeDirection = 'left' | 'right'
 
-/** How far a finger must travel for the swipe to count. */
-export const SWIPE_THRESHOLD_PX = 96
+/** How far a finger must travel for a slow swipe to count. */
+export const SWIPE_THRESHOLD_PX = 72
+/** A flick counts from here on, if the finger is still moving this fast (px/ms) when it lifts. */
+export const FLICK_PX = 28
+export const FLICK_SPEED = 0.3
+/** The last stretch of the movement that the speed is taken from. */
+const SPEED_WINDOW_MS = 100
 export const SWIPE_EDGE_PX = 30
-const INTENT_PX = 12
+const INTENT_PX = 10
 const SCROLL_PX = 10
-/** Sideways has to beat up-and-down by this much to start a swipe. */
-const SIDEWAYS_RATIO = 1.5
+/** A swipe under way may wander this far up or down before that can end it. */
+const WANDER_PX = 24
 
 interface Options {
   readonly canSwipe: (direction: SwipeDirection) => boolean
@@ -23,6 +29,14 @@ interface Gesture {
   readonly x: number
   readonly y: number
   isSwiping: boolean
+  /** Where the finger was lately, oldest first. */
+  trail: readonly { readonly x: number; readonly at: number }[]
+}
+
+/** Sideways speed over the end of the movement, in px/ms; negative to the left. */
+function speedAt({ trail }: Gesture, x: number, at: number): number {
+  const from = trail.find((point) => at - point.at <= SPEED_WINDOW_MS)
+  return from && at > from.at ? (x - from.x) / (at - from.at) : 0
 }
 
 export interface Swipe {
@@ -68,6 +82,7 @@ export function useSwipe({ canSwipe, onSwipe }: Options): Swipe {
       x: event.clientX,
       y: event.clientY,
       isSwiping: false,
+      trail: [{ x: event.clientX, at: event.timeStamp }],
     }
     window.addEventListener('scroll', cancel, true)
   }
@@ -77,18 +92,25 @@ export function useSwipe({ canSwipe, onSwipe }: Options): Swipe {
     const dx = event.clientX - gesture.x
     const across = Math.abs(dx)
     const down = Math.abs(event.clientY - gesture.y)
+    const at = event.timeStamp
+    gesture.trail = [
+      ...gesture.trail.filter((point) => at - point.at <= SPEED_WINDOW_MS),
+      { x: event.clientX, at },
+    ]
     if (!gesture.isSwiping) {
-      if (across >= INTENT_PX && across > down * SIDEWAYS_RATIO) {
+      // The browser has not taken the movement for scrolling, or it would have cancelled it: thumbs
+      // move in an arc, so mostly sideways is enough.
+      if (across >= INTENT_PX && across > down) {
         gesture.isSwiping = true
         isClickSuppressed = true
         if (event.currentTarget instanceof Element) {
           event.currentTarget.setPointerCapture?.(event.pointerId)
         }
       } else {
-        if (down >= SCROLL_PX) cancel()
+        if (down >= SCROLL_PX && down >= across) cancel()
         return
       }
-    } else if (down > across) {
+    } else if (down > across && down > WANDER_PX) {
       cancel()
       return
     }
@@ -98,9 +120,14 @@ export function useSwipe({ canSwipe, onSwipe }: Options): Swipe {
   function onPointerUp(event: PointerEvent): void {
     if (!gesture || event.pointerId !== gesture.pointerId) return
     const dx = offset.value
-    const isFar = gesture.isSwiping && Math.abs(dx) >= SWIPE_THRESHOLD_PX
+    const speed = speedAt(gesture, event.clientX, event.timeStamp)
+    const isFar = Math.abs(dx) >= SWIPE_THRESHOLD_PX
+    // Still going the way it went: flicked back towards the start is a change of mind.
+    const isFlick = Math.abs(dx) >= FLICK_PX && speed * Math.sign(dx) >= FLICK_SPEED
+    const isBack = isFar && speed * Math.sign(dx) <= -FLICK_SPEED
+    const isMeant = gesture.isSwiping && (isFlick || (isFar && !isBack))
     reset()
-    if (isFar && canSwipe(directionOf(dx))) onSwipe(directionOf(dx))
+    if (isMeant && canSwipe(directionOf(dx))) onSwipe(directionOf(dx))
   }
 
   function onClickCapture(event: MouseEvent): void {
