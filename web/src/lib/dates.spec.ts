@@ -7,6 +7,9 @@ import {
   formatDay,
   formatStart,
   isValidTimeZone,
+  fromDueInput,
+  toDueInput,
+  formatMoment,
 } from '@/lib/dates'
 
 const CHICAGO = 'America/Chicago'
@@ -160,5 +163,53 @@ describe('describeDue', () => {
 
   it('does not throw for an invalid zone', () => {
     expect(describeDue('2026-12-24T16:00:00Z', 'nowhere', NOW)?.urgency).toBe('overdue')
+  })
+})
+
+describe('due date inputs', () => {
+  const zone = 'America/Chicago'
+
+  it('saves a date without a time as 23:59 local, with its offset', () => {
+    expect(fromDueInput({ date: '2026-12-26', time: '' }, zone)).toBe('2026-12-26T23:59:00-06:00')
+    expect(fromDueInput({ date: '2026-07-01', time: '' }, zone)).toBe('2026-07-01T23:59:00-05:00')
+    expect(fromDueInput({ date: '2026-07-01', time: '09:30' }, 'Asia/Kolkata')).toBe(
+      '2026-07-01T09:30:00+05:30',
+    )
+  })
+
+  it('moves a time the clocks skip forward, and takes the first of a repeated one', () => {
+    // 2026-03-08 2:00 jumps to 3:00; 2026-11-01 1:00-2:00 happens twice.
+    expect(fromDueInput({ date: '2026-03-08', time: '02:30' }, zone)).toBe(
+      '2026-03-08T03:30:00-05:00',
+    )
+    expect(fromDueInput({ date: '2026-11-01', time: '01:30' }, zone)).toBe(
+      '2026-11-01T01:30:00-05:00',
+    )
+  })
+
+  it('is null without a date', () => {
+    expect(fromDueInput({ date: '', time: '10:00' }, zone)).toBeNull()
+  })
+
+  it('reads an instant back in the zone, hiding the date-only time', () => {
+    expect(toDueInput('2026-12-27T05:59:00Z', zone)).toEqual({ date: '2026-12-26', time: '' })
+    expect(toDueInput('2026-12-26T15:05:00Z', zone)).toEqual({ date: '2026-12-26', time: '09:05' })
+    expect(toDueInput(null, zone)).toEqual({ date: '', time: '' })
+  })
+})
+
+describe('formatMoment', () => {
+  const now = new Date('2026-12-27T18:00:00Z')
+  const moment = (instant: string) => formatMoment(instant, 'America/Chicago', now)
+
+  it('is relative for the last hour, then a time, then a date', () => {
+    expect(moment('2026-12-27T17:59:30Z')).toBe('Just now')
+    expect(moment('2026-12-27T18:02:00Z')).toBe('Just now')
+    expect(moment('2026-12-27T17:55:00Z')).toBe('5 min ago')
+    expect(moment('2026-12-27T15:00:00Z')).toBe('9:00 AM')
+    // The evening before in Chicago, although the same day in UTC.
+    expect(moment('2026-12-27T04:00:00Z')).toBe('Dec 26, 10:00 PM')
+    expect(moment('2025-12-27T18:00:00Z')).toBe('Dec 27, 2025, 12:00 PM')
+    expect(moment('nonsense')).toBeNull()
   })
 })

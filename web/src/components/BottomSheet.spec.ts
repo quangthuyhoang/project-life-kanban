@@ -128,7 +128,7 @@ describe('BottomSheet', () => {
   it('closes on Esc (the cancel event)', async () => {
     const opener = addOpener()
     const wrapper = mountSheet(true)
-    await wrapper.get('dialog').trigger('cancel')
+    wrapper.get('dialog').element.dispatchEvent(new Event('cancel', { cancelable: true }))
     await expectClosedByUser(wrapper, opener)
   })
 
@@ -207,6 +207,44 @@ describe('BottomSheet', () => {
     wrapper.unmount()
     expect(scrollLock()).toBe('')
     expect(document.activeElement).toBe(opener)
+  })
+
+  it('stays open when beforeClose refuses, however the user tries', async () => {
+    const wrapper = mountSheet(true)
+    await wrapper.setProps({ beforeClose: () => false })
+    const dialog = wrapper.get('dialog')
+    await closeButton(wrapper).trigger('click')
+    dialog.element.dispatchEvent(new Event('cancel', { cancelable: true }))
+    await dialog.trigger('pointerdown')
+    await dialog.trigger('pointerup')
+    await dialog.trigger('click')
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    // A second Esc can close the dialog natively without `cancel`: it has to come back.
+    ;(dialog.element as HTMLDialogElement).close()
+    await nextTask()
+    expect(isShown(wrapper)).toBe(true)
+    expect(scrollLock()).toBe('hidden')
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+  })
+
+  it('leaves a cancel that cannot be prevented to the close event that follows', async () => {
+    const wrapper = mountSheet(true)
+    const dialog = wrapper.get('dialog').element as HTMLDialogElement
+    dialog.dispatchEvent(new Event('cancel'))
+    expect(wrapper.emitted('update:open')).toBeUndefined()
+    dialog.close()
+    await nextTask()
+    expect(wrapper.emitted('update:open')).toEqual([[false]])
+  })
+
+  it('does not ask beforeClose when the parent closes it', async () => {
+    const beforeClose = vi.fn(() => false)
+    const wrapper = mountSheet(true)
+    await wrapper.setProps({ beforeClose })
+    await wrapper.setProps({ open: false })
+    await nextTask()
+    expect(beforeClose).not.toHaveBeenCalled()
+    expect(isShown(wrapper)).toBe(false)
   })
 
   it('keeps the page locked while another sheet takes over', async () => {

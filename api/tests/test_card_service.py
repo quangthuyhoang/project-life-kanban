@@ -9,10 +9,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.errors import ConflictError, ForbiddenError, InvalidError, NotFoundError
 from app.models.board_column import BoardColumn
 from app.models.card import Card
-from app.models.enums import EventKind, EventOrigin, MemberRole, SyncState
+from app.models.enums import (
+    ColumnCategory,
+    EventKind,
+    EventOrigin,
+    MemberRole,
+    SyncState,
+)
 from app.schemas.cards import CardCreate, CardUpdate
 from app.services import cards
-from tests.factories import Board, card_events, make_board, make_card, titles_in_order
+from tests.factories import (
+    Board,
+    card_events,
+    make_board,
+    make_card,
+    make_inbox_card,
+    titles_in_order,
+)
 
 pytestmark = pytest.mark.db
 
@@ -68,6 +81,47 @@ async def test_create_defaults_to_end_of_first_column(
     )
     assert event.actor_id == board.users[MemberRole.EDITOR]
     assert event.diff["title"] == {"from": None, "to": "second"}
+
+
+async def test_repeating_a_create_returns_the_same_card_with_one_event(
+    db_session: AsyncSession, board: Board
+) -> None:
+    card_id = uuid.uuid4()
+    first = await make_card(db_session, board, id=card_id, title="once")
+
+    again = await make_card(db_session, board, "backlog", id=card_id, title="changed")
+
+    assert (again.id, again.title, again.column_id) == (card_id, "once", first.column_id)
+    assert (again.version, await kinds(db_session, again)) == (1, [EventKind.CREATED])
+
+
+@pytest.mark.parametrize("taken_by", ["another project", "another member", "the caller elsewhere"])
+async def test_create_with_a_taken_id_is_refused_without_saying_why(
+    db_session: AsyncSession, board: Board, taken_by: str
+) -> None:
+    user = board.owner
+    if taken_by == "the caller elsewhere":
+        card = await make_inbox_card(db_session, user, ColumnCategory.TODO, title="secret")
+    else:
+        other = await make_board(db_session) if taken_by == "another project" else board
+        card = await make_card(db_session, other, title="secret")
+        if other is board:
+            user = board.users[MemberRole.EDITOR]
+
+    with pytest.raises(ConflictError) as error:
+        await cards.create_card(
+            db_session,
+            user_id=user,
+            origin=EventOrigin.USER,
+            project_id=board.project_id,
+            data=CardCreate(title="mine", id=card.id),
+        )
+
+    assert (error.value.code, error.value.message) == (
+        "id_unavailable",
+        "this card id cannot be used",
+    )
+    assert error.value.current_version is None
 
 
 async def test_create_in_done_column_is_completed(db_session: AsyncSession, board: Board) -> None:

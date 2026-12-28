@@ -100,5 +100,7 @@ Every variable is also listed in the matching `.env.example`. Never commit real 
 ## Cloud setup
 Accounts, keys and repo settings (Supabase project, Google OAuth client, GitHub secrets, Pages, Tailscale) are a human checklist: see issue [#1](https://github.com/quangthuyhoang/project-life-kanban/issues/1).
 
+**[human]** Live updates need **Allow public access** (public channels) turned on in the Supabase project's Realtime settings: the app uses `postgres_changes` on public channels, and row-level security decides what each user receives. With it off the app still works, but open screens don't update by themselves; they refresh when you return to them.
+
 ## Home server
 Running the API from a home computer with Docker and Tailscale Funnel: see [`docs/HOME_SERVER.md`](HOME_SERVER.md).

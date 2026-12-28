@@ -18,9 +18,10 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from app.config import get_settings
-from app.db import create_engine
+from app.db import create_engine, get_session
 from app.main import create_app
 from app.models.profile import Profile
+from tests.factories import Board, make_board
 
 DB_HOST = "127.0.0.1"
 DB_PORT = 54322
@@ -134,6 +135,31 @@ async def live_client() -> AsyncIterator[AsyncClient]:
         yield client
 
 
+@pytest.fixture
+async def board(db_session: AsyncSession) -> Board:
+    """A board that HTTP requests on the `client` fixture can see."""
+    board = await make_board(db_session)
+    await db_session.commit()  # releases the savepoint so requests can see the rows
+    return board
+
+
+@pytest.fixture
+async def client(
+    db_connection: AsyncConnection, jwk_client: "FakeJwkClient"
+) -> AsyncIterator[AsyncClient]:
+    """The app with its sessions on the rolled-back connection."""
+    app = create_app()
+    app.state.jwk_client = jwk_client
+
+    async def rolled_back_session() -> AsyncIterator[AsyncSession]:
+        async with savepoint_session(db_connection) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = rolled_back_session
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        yield client
+
+
 @dataclass(frozen=True)
 class FakeSigningKey:
     """Mimics `jwt.PyJWK`: exposes the verification key."""
@@ -205,6 +231,11 @@ def mint_token(ec_private_key: ec.EllipticCurvePrivateKey) -> TokenMinter:
         )
 
     return mint
+
+
+def auth(mint_token: TokenMinter, user_id: uuid.UUID) -> dict[str, str]:
+    """Request headers signed in as `user_id`."""
+    return {"Authorization": f"Bearer {mint_token(user_id=user_id)}"}
 
 
 def make_profile(user_id: uuid.UUID | None = None) -> Profile:

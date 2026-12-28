@@ -516,6 +516,7 @@ export type Database = {
           day: string
           done_at: string | null
           rank: number
+          replica_id: string
           user_id: string
         }
         ComputedFields: never
@@ -525,6 +526,7 @@ export type Database = {
           day: string
           done_at?: string | null
           rank: number
+          replica_id?: string
           user_id: string
         }
         Update: {
@@ -533,6 +535,7 @@ export type Database = {
           day?: string
           done_at?: string | null
           rank?: number
+          replica_id?: string
           user_id?: string
         }
         Relationships: [
@@ -614,6 +617,17 @@ export type Database = {
           source: Database['public']['Enums']['card_source']
           start_at: string
           title: string
+          version: number
+        }[]
+      }
+      week_progress: {
+        Args: { p_day?: string }
+        Returns: {
+          color: string
+          done: number
+          name: string
+          open: number
+          project_id: string
         }[]
       }
     }

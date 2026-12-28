@@ -15,6 +15,8 @@ const LAST_WEEKDAY_OFFSET = 6
 const MS_PER_UTC_DAY = 86_400_000
 const LOCALE = 'en-US'
 
+const pad = (value: number, length = 2): string => String(value).padStart(length, '0')
+
 interface WallTime {
   readonly year: number
   readonly month: number
@@ -91,8 +93,7 @@ export function dayKey(instant: Date | string, timeZone: string): string | null 
   const date = toDate(instant)
   if (!date) return null
   const { year, month, day } = wallTime(date, timeZone)
-  const pad = (value: number, length: number): string => String(value).padStart(length, '0')
-  return `${pad(year, 4)}-${pad(month, 2)}-${pad(day, 2)}`
+  return `${pad(year, 4)}-${pad(month)}-${pad(day)}`
 }
 
 /** E.g. `Saturday, December 26`, or null if the instant is not a date. */
@@ -161,4 +162,90 @@ export function describeDue(
   const label = dayLabel()
   if (isDone || daysAhead > LAST_WEEKDAY_OFFSET) return { label, urgency: 'later' }
   return { label, urgency: daysAhead === 0 ? 'today' : 'soon' }
+}
+
+/** What a date input and a time input hold for a due date; both empty when there is none. */
+export interface DueInput {
+  /** `YYYY-MM-DD` */
+  readonly date: string
+  /** `HH:MM`, empty for a date without a time. */
+  readonly time: string
+}
+
+/** Minutes the zone is ahead of UTC at the instant. */
+function offsetMinutes(instant: number, timeZone: string): number {
+  const { year, month, day, hour, minute } = wallTime(new Date(instant), timeZone)
+  const asUtc = Date.UTC(year, month - 1, day, hour, minute)
+  return Math.round((asUtc - instant) / 60_000)
+}
+
+export function toDueInput(dueAt: string | null, timeZone: string): DueInput {
+  const due = dueAt === null ? null : toDate(dueAt)
+  if (!due) return { date: '', time: '' }
+  const { hour, minute } = wallTime(due, timeZone)
+  const isDateOnly = hour === DATE_ONLY_HOUR && minute === DATE_ONLY_MINUTE
+  return {
+    date: dayKey(due, timeZone) ?? '',
+    time: isDateOnly ? '' : `${pad(hour)}:${pad(minute)}`,
+  }
+}
+
+/**
+ * ISO instant with offset for what was typed in the zone, or null without a date. A time that the
+ * clocks skip moves forward by the gap (2:30 becomes 3:30); a repeated one means the first.
+ */
+export function fromDueInput({ date, time }: DueInput, timeZone: string): string | null {
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  if (!day) return null
+  const [hour, minute] = time ? time.split(':').map(Number) : [DATE_ONLY_HOUR, DATE_ONLY_MINUTE]
+  if (hour === undefined || minute === undefined) return null
+  const wall = Date.UTC(Number(day[1]), Number(day[2]) - 1, Number(day[3]), hour, minute)
+  if (Number.isNaN(wall)) return null
+
+  // The offsets in force on either side of any clock change near that wall time.
+  const before = offsetMinutes(wall - MS_PER_UTC_DAY, timeZone)
+  const after = offsetMinutes(wall + MS_PER_UTC_DAY, timeZone)
+  const matches = [before, after]
+    .map((offset) => wall - offset * 60_000)
+    .filter((instant) => wall - offsetMinutes(instant, timeZone) * 60_000 === instant)
+  const instant = matches.length > 0 ? Math.min(...matches) : wall - before * 60_000
+
+  const offset = offsetMinutes(instant, timeZone)
+  const local = new Date(instant + offset * 60_000).toISOString().slice(0, 19)
+  const sign = offset < 0 ? '-' : '+'
+  return `${local}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`
+}
+
+/**
+ * When something happened, for a list: `Just now`, `5 min ago`, `3:30 PM` today, otherwise with its
+ * date. Null if it is not a date.
+ */
+export function formatMoment(
+  instant: string,
+  timeZone: string,
+  now: Date = new Date(),
+): string | null {
+  const date = toDate(instant)
+  if (!date) return null
+  // A device clock a little behind the server's must not put a new comment in the future.
+  const minutes = Math.floor((now.getTime() - date.getTime()) / 60_000)
+  if (minutes < 1 && minutes > -5) return 'Just now'
+  if (minutes >= 1 && minutes < 60) return `${minutes} min ago`
+  if (dayKey(date, timeZone) === dayKey(now, timeZone)) return formatWithTime(date, timeZone)
+  const isThisYear = wallTime(date, timeZone).year === wallTime(now, timeZone).year
+  return formatWithTime(date, timeZone, {
+    month: 'short',
+    day: 'numeric',
+    year: isThisYear ? undefined : 'numeric',
+  })
+}
+
+/** A due date as a fixed point in history, e.g. `Tue, Dec 29`, with the time if it has one. */
+export function formatDueDate(instant: string, timeZone: string): string | null {
+  const date = toDate(instant)
+  if (!date) return null
+  const day = format(date, timeZone, { weekday: 'short', month: 'short', day: 'numeric' })
+  const { hour, minute } = wallTime(date, timeZone)
+  if (hour === DATE_ONLY_HOUR && minute === DATE_ONLY_MINUTE) return day
+  return `${day} at ${formatWithTime(date, timeZone)}`
 }

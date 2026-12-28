@@ -1,5 +1,5 @@
 // Tests for the API client: bearer from the live session, 401 refresh/retry, 503, health mapping.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 const auth = vi.hoisted(() => ({
@@ -16,7 +16,20 @@ vi.mock('@/lib/supabase', () => ({ supabase: { auth } }))
 vi.mock('@/config', () => ({ config: { apiBaseUrl: 'http://api.test/' } }))
 vi.mock('@/router', () => ({ router: routerMock }))
 
-import { ApiError, UserChangedError, apiFetch, getHealth, getMe } from '@/api/client'
+import {
+  ApiError,
+  REQUEST_TIMEOUT_MS,
+  SESSION_CHECK_MS,
+  UserChangedError,
+  apiFetch,
+  completeCard,
+  createCard,
+  describeWriteError,
+  getHealth,
+  getMe,
+  updateCard,
+} from '@/api/client'
+import { makeFullCard } from '@/stores/board.fixtures'
 import { useAuthStore } from '@/stores/auth'
 import { useServerStatusStore } from '@/stores/serverStatus'
 import type { Me } from '@/api/types'
@@ -439,5 +452,80 @@ describe('a request is bound to the user who started it', () => {
     expect(auth.refreshSession).toHaveBeenCalledTimes(1)
     expect([tokenOf(0), tokenOf(1)]).toEqual(['Bearer live', 'Bearer fresh'])
     expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST')
+  })
+})
+
+describe('card writes', () => {
+  it.each([
+    ['createCard', () => createCard('p1', { title: 'T' }), 'POST', '/api/projects/p1/cards'],
+    ['updateCard', () => updateCard('c1', { version: 1 }), 'PATCH', '/api/cards/c1'],
+    ['completeCard', () => completeCard('c1', 1), 'POST', '/api/cards/c1/complete'],
+  ])('%s sends the request and returns the card', async (_name, call, method, path) => {
+    fetchMock.mockResolvedValue(json(200, makeFullCard()))
+    expect(await call()).toEqual(makeFullCard())
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`http://api.test${path}`)
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe(method)
+  })
+
+  it('rejects a response that is not a card', async () => {
+    fetchMock.mockResolvedValue(json(200, { id: 'c1' }))
+    await expect(completeCard('c1', 1)).rejects.toThrow('Unexpected response')
+  })
+
+  it('has a readable message for a version conflict', async () => {
+    const detail = { code: 'version_conflict', message: 'x', current_version: 3 }
+    fetchMock.mockResolvedValue(json(409, { detail }))
+    const error: unknown = await completeCard('c1', 1).catch((e: unknown) => e)
+    expect(describeWriteError(error)).toContain('changed somewhere else')
+  })
+})
+
+describe('a server that never answers', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['a read', () => getMe()],
+    ['a write', () => completeCard('c1', 1)],
+  ])('gives up on %s, aborting the request', async (_name, call) => {
+    let signal: AbortSignal | null | undefined
+    fetchMock.mockImplementation((_url, init) => {
+      signal = init?.signal
+      return new Promise(() => undefined)
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const result = call().catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1)
+    expect(signal?.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await result).toMatchObject({ status: 0 })
+    expect(signal?.aborted).toBe(true)
+    expect(useServerStatusStore().status).toBe('offline')
+  })
+
+  it('gives up on a body that stops arriving', async () => {
+    const stalled = new Response(new ReadableStream(), { status: 200 })
+    fetchMock.mockResolvedValue(stalled)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const result = getMe().catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS)
+    expect(await result).toMatchObject({ status: 0 })
+  })
+
+  it.each([
+    ['there is no answer', () => new Promise<Response>(() => undefined), { status: 0 }],
+    ['the server answers', () => Promise.resolve(json(200, ME)), ME],
+  ])('still settles when the session cannot be read and %s', async (_name, answer, outcome) => {
+    fetchMock.mockImplementation(() => {
+      // From here on the session is being renewed, and the renewal never ends.
+      auth.getSession.mockImplementation(() => new Promise(() => undefined))
+      return answer()
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const done = vi.fn()
+    getMe().then(done, done)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + SESSION_CHECK_MS)
+    expect(done).toHaveBeenCalledWith(expect.objectContaining(outcome))
   })
 })

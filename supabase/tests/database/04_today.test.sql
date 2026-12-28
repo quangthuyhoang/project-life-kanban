@@ -1,5 +1,6 @@
 -- today_candidates(): each Today rule, day boundaries in the user's timezone, the completed filter,
 -- ordering, privacy, and who may execute it. Runs in a transaction that is rolled back.
+-- C shares the business project, so unassigned cards there are nobody's (08 covers the other case).
 begin;
 
 select plan(19);
@@ -9,7 +10,8 @@ select plan(19);
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-0000000000a1', 'a@example.com'),
-  ('00000000-0000-0000-0000-0000000000b1', 'b@example.com');
+  ('00000000-0000-0000-0000-0000000000b1', 'b@example.com'),
+  ('00000000-0000-0000-0000-0000000000c1', 'c@example.com');
 
 update public.profiles set timezone = 'America/Chicago'
 where id = '00000000-0000-0000-0000-0000000000a1';
@@ -18,7 +20,8 @@ where id = '00000000-0000-0000-0000-0000000000a1';
 insert into public.projects (id, name, kind, created_by) values
   ('10000000-0000-0000-0000-0000000000a1', 'Biz', 'business', '00000000-0000-0000-0000-0000000000a1');
 insert into public.project_members (project_id, user_id, role) values
-  ('10000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000a1', 'owner');
+  ('10000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000a1', 'owner'),
+  ('10000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000c1', 'editor');
 select public.create_default_columns('10000000-0000-0000-0000-0000000000a1', 'business');
 
 -- Where a fixture card goes: 'inbox' (needs-review), 'todo' (inbox project), 'biz_todo', 'biz_doing'.

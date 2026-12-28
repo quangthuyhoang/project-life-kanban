@@ -1,6 +1,7 @@
 // Tests for fetchAllRows: paging over a table that changes between requests.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { fetchAllRows, MAX_ATTEMPTS } from '@/lib/fetchAllRows'
+import { LIST_TIMEOUT_MS } from '@/lib/timeout'
 
 interface Row {
   readonly id: string
@@ -81,5 +82,32 @@ describe('fetchAllRows', () => {
     }
     await expect(fetchAllRows(failing)).rejects.toThrow('boom')
     expect(calls).toBe(1)
+  })
+})
+
+describe('fetchAllRows time limit', () => {
+  it('is per page: many slow pages still arrive', async () => {
+    vi.useFakeTimers()
+    const table = makeTable('abcdef')
+    const slowPage = async (from: number) => {
+      await new Promise((resolve) => setTimeout(resolve, LIST_TIMEOUT_MS - 1))
+      return table.fetchPage(from)
+    }
+    const rows = fetchAllRows(slowPage)
+    await vi.advanceTimersByTimeAsync(3 * LIST_TIMEOUT_MS)
+    expect((await rows).map((row) => row.id).join('')).toBe('abcdef')
+    vi.useRealTimers()
+  })
+
+  it('fails when a later page is never answered', async () => {
+    vi.useFakeTimers()
+    const table = makeTable('abcdef')
+    const rows = fetchAllRows((from) =>
+      from === 0 ? table.fetchPage(from) : new Promise<never>(() => undefined),
+    )
+    const failed = expect(rows).rejects.toThrow('Timed out')
+    await vi.advanceTimersByTimeAsync(LIST_TIMEOUT_MS)
+    await failed
+    vi.useRealTimers()
   })
 })

@@ -75,7 +75,7 @@ async function releaseHeld(): Promise<void> {
 
 /** Each user's rows, as RLS would show them. */
 function showRowsOf(user: UserName): void {
-  db.tables.projects = [{ ...makeProject({ name: `${user} house` }) }]
+  db.tables.projects = [{ ...makeProject({ name: `${user} house` }), project_members: [] }]
   db.tables.board_columns = [makeColumn()]
   db.tables.cards = [makeCard({ title: `${user} chore` })]
 }
@@ -91,6 +91,9 @@ function todayRows(user: UserName): object[] {
   return [
     {
       card_id: `${user}-card`,
+      project_id: PROJECT_ID,
+      reasons: ['due'],
+      version: 1,
       title: `${user} errand`,
       project_name: 'Errands',
       column_category: 'todo',
@@ -103,6 +106,10 @@ function todayRows(user: UserName): object[] {
     },
   ]
 }
+
+/** How often the list itself was asked for; progress is asked for alongside it. */
+const listLoads = (): number =>
+  rpc.mock.calls.filter(([name]) => name === 'today_candidates').length
 
 function fakeFetch(url: string, init: RequestInit): Promise<Response> {
   if (url.endsWith('/health')) return Promise.resolve(new Response('{}'))
@@ -168,9 +175,10 @@ beforeEach(async () => {
     emit('SIGNED_OUT', null)
     return Promise.resolve({ data: { session: null }, error: { message: 'revoked' } })
   })
-  rpc.mockImplementation(() => {
+  rpc.mockImplementation((name: string) => {
     if (isFailing) return answer({ data: null, error: { message: 'boom' } })
-    return answer({ data: current ? todayRows(current) : [], error: null })
+    const rows = current && name === 'today_candidates' ? todayRows(current) : []
+    return answer({ data: rows, error: null })
   })
   db.intercept = (request) => {
     if (isFailing) return answer<FakeResponse>({ data: null, error: new Error(), count: null })
@@ -337,7 +345,7 @@ describe('a renewed token for the same user', () => {
     rpc.mockClear()
     listener('TOKEN_REFRESHED', { ...sessionOf('alice'), access_token: 'renewed' })
     await flushPromises()
-    expect(rpc).toHaveBeenCalledTimes(1)
+    expect(listLoads()).toBe(1)
     expect(view.get('li').element).toBe(row)
   })
 
@@ -346,7 +354,7 @@ describe('a renewed token for the same user', () => {
     rpc.mockClear()
     emit('SIGNED_IN', 'bob')
     await flushPromises()
-    expect(rpc).toHaveBeenCalledTimes(1)
+    expect(listLoads()).toBe(1)
   })
 })
 

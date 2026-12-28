@@ -1,4 +1,6 @@
 // Reads every row of a Supabase query, page by page, so a response cap never truncates silently.
+// Each page has its own time limit, however many there are.
+import { LIST_TIMEOUT_MS, within } from '@/lib/timeout'
 
 /** PostgREST's default `max_rows`. */
 export const PAGE_SIZE = 1000
@@ -25,7 +27,10 @@ async function readPages<Row extends { readonly id: string }>(
   let from = 0
   let total: number | null = null
   for (;;) {
-    const { data, error, count } = await fetchPage(from, from + PAGE_SIZE - 1)
+    const { data, error, count } = await within(
+      LIST_TIMEOUT_MS,
+      fetchPage(from, from + PAGE_SIZE - 1),
+    )
     if (error) {
       if (from > 0 && 'code' in error && error.code === RANGE_NOT_SATISFIABLE) return null
       throw error
