@@ -81,8 +81,10 @@ export function useProjectRealtime(
         on: (change) => onGone(change, shown(id)?.columns.map((column) => column.id) ?? []),
       },
       { table: 'projects', event: 'UPDATE', filter: `id=eq.${id}`, on: again },
-      // A role change, or being removed: a removal arrives as a DELETE, filtered on the key.
+      // Someone joining, or a role change.
       { table: 'project_members', event: '*', filter, on: again },
+      // A removal. The event names nothing, so anyone's, from any project, reads again (see the migration).
+      { table: 'project_members', event: 'DELETE', on: again },
       {
         table: 'comments',
         event: '*',

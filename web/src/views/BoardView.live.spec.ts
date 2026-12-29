@@ -274,6 +274,24 @@ describe('the open card changing elsewhere', () => {
   })
 })
 
+describe('a member being removed', () => {
+  it('reads the board again, though the event names nothing', async () => {
+    vi.useFakeTimers()
+    await visit(`/projects/${PROJECT_ID}`)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(view.text()).toContain('Fix the gate')
+    // What a removed member can still read: nothing.
+    db.tables.projects = []
+    db.tables.project_members = []
+    db.tables.board_columns = []
+    db.tables.cards = []
+    rt.only().emit('project_members', 'DELETE')
+    await vi.advanceTimersByTimeAsync(100)
+    await flushPromises()
+    expect(view.text()).not.toContain('Fix the gate')
+  })
+})
+
 describe('the board failing to refresh', () => {
   const line = () => view.findAll('[role="status"]').find((p) => p.text().includes('Last updated'))
 

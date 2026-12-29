@@ -20,4 +20,4 @@ if ((count > 0)); then
   jq -r '.[] | "\(.problem) \(.target)"' <<<"$violations"
   exit 1
 fi
-echo "Privilege check passed: anon executes no public function; anon and authenticated have no write grants; authenticated can read every table with a read policy; RLS is on for every public table."
+echo "Privilege check passed: anon executes no public function; anon and authenticated have no write grants; authenticated can read every table with a read policy; neither can read invite token hashes or membership replica ids; RLS is on for every public table."
