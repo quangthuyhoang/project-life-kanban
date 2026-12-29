@@ -175,7 +175,8 @@ describe('other events', () => {
     ['projects', 'UPDATE', { id: PROJECT_ID }, {}],
     ['project_members', 'INSERT', filtered, {}],
     ['project_members', 'UPDATE', filtered, {}],
-    ['project_members', 'DELETE', {}, { project_id: PROJECT_ID, user_id: 'u1' }],
+    // A removal names nothing.
+    ['project_members', 'DELETE', {}, {}],
   ] as const)('reads the board on %s %s', async (table, type, row, old) => {
     channel.emit(table, type, row, old)
     await pass()

@@ -2,7 +2,7 @@
 -- Runs in a transaction that is rolled back, so the test data never persists.
 begin;
 
-select plan(41);
+select plan(45);
 
 -- Fixtures: users A and B (the signup trigger creates their profiles and inboxes) --------------
 
@@ -68,7 +68,7 @@ select is(
 select results_eq(
   $$ select c.relname::text from pg_class c
      where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
-       and has_table_privilege('authenticated', c.oid, 'SELECT')
+       and has_any_column_privilege('authenticated', c.oid, 'SELECT')
      order by 1 $$,
   $$ select distinct tablename::text from pg_policies
      where schemaname = 'public' and cmd = 'SELECT' and 'authenticated' = any (roles)
@@ -105,8 +105,8 @@ select is(
      where t.pubname = 'supabase_realtime' and t.schemaname = 'public'
      group by c.relname
    ) as published),
-  'board_columns(id) cards(id) comments(id) project_members(project_id,user_id) projects(id) today_items(replica_id)',
-  'a DELETE event names only ids, and nothing about whose Today item it was'
+  'board_columns(id) cards(id) comments(id) project_members(replica_id) projects(id) today_items(replica_id)',
+  'a DELETE event names only ids, and nothing about whose membership or Today item it was'
 );
 
 -- REPLICA IDENTITY FULL would put whole rows in the change stream.
@@ -154,6 +154,15 @@ select results_eq(
 );
 select is((select count(*) from public.cards), 1::bigint, 'A sees A''s card');
 select is((select count(*) from public.project_invites), 1::bigint, 'A (owner) sees A''s invites');
+select lives_ok(
+  $$ select id, project_id, role, locked_email, max_uses, uses, expires_at, created_by, revoked_at, created_at
+     from public.project_invites $$,
+  'A (owner) can read every invite column but the token hash'
+);
+select throws_ok(
+  $$ select token_hash from public.project_invites $$,
+  '42501', 'permission denied for table project_invites', 'A (owner) cannot read an invite''s token hash'
+);
 select is((select count(*) from public.integrations), 1::bigint, 'A (owner) sees A''s integrations');
 select is((select count(*) from public.today_items), 1::bigint, 'A sees A''s today items');
 select throws_ok(
@@ -250,6 +259,14 @@ select is((select count(*) from public.comments), 1::bigint, 'B sees A''s commen
 select is(
   (select count(*) from public.project_members where project_id = (select project_id from fx)),
   2::bigint, 'B sees both members of A''s project'
+);
+select lives_ok(
+  $$ select project_id, user_id, role, added_by, added_at from public.project_members $$,
+  'B can read every membership column but the replica id'
+);
+select throws_ok(
+  $$ select replica_id from public.project_members $$,
+  '42501', 'permission denied for table project_members', 'B cannot read a membership''s replica id'
 );
 select is((select count(*) from public.project_invites), 0::bigint, 'B (viewer) cannot see invites');
 select is((select count(*) from public.integrations), 0::bigint, 'B (viewer) cannot see integrations');

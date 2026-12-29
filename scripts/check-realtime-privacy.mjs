@@ -23,7 +23,7 @@ const TABLES = ['projects', 'project_members', 'board_columns', 'cards', 'commen
 /** The most a DELETE may name, per table: the replica identity. */
 const DELETE_KEYS = {
   projects: ['id'],
-  project_members: ['project_id', 'user_id'],
+  project_members: [],
   board_columns: ['id'],
   cards: ['id'],
   comments: ['id'],
@@ -97,6 +97,38 @@ async function listen({ client }, projectId) {
   return { heard }
 }
 
+/**
+ * What a member could try in order to hear of a co-member's removal after leaving: a DELETE filter on
+ * that row's replica_id (see the migration). Resolves once Realtime has answered, so that hearing
+ * nothing later means something.
+ */
+async function listenForReplicaId({ client }, replicaId) {
+  const heard = []
+  const channel = client.channel('check-replica-id')
+  channel.on(
+    'postgres_changes',
+    {
+      event: 'DELETE',
+      schema: 'public',
+      table: 'project_members',
+      filter: `replica_id=eq.${replicaId}`,
+    },
+    (event) => heard.push(event),
+  )
+  const answer = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('no answer to the replica_id filter')), 20_000)
+    channel.on('system', {}, (payload) => {
+      clearTimeout(timer)
+      resolve(payload)
+    })
+    channel.subscribe()
+  })
+  const isRefused =
+    answer.status === 'error' && answer.message.includes('invalid column for filter replica_id')
+  // Any other failure would also hear nothing, and prove nothing.
+  return { heard, isRefused, isAnswered: isRefused || answer.status === 'ok' }
+}
+
 const hasData = (event) => Object.keys(event.new ?? {}).length > 0
 /**
  * A row about anything but the listener's own Life Inbox and Today. Signing up creates the inbox
@@ -136,6 +168,14 @@ try {
   for (const [name, who] of Object.entries(listeners)) {
     ears[name] = await listen(who, project.id)
   }
+  const { replica_id: memberReplicaId } = await must(
+    admin
+      .from('project_members')
+      .select('replica_id')
+      .match({ project_id: project.id, user_id: member.id })
+      .single(),
+  )
+  const saved = await listenForReplicaId(owner, memberReplicaId)
   await wait(SETTLE_MS)
 
   /**
@@ -234,14 +274,21 @@ try {
     check(leaked.length === 0, `${name} receives nobody else's row (${leaked.length})`)
   }
 
-  // Removal: the member hears of it, and then nothing more.
+  // Removal: the member hears of it, and then nothing more. The event names nothing, so it can only
+  // be heard unfiltered, and everyone signed in hears it.
+  const removals = (name) =>
+    of(ears[name].heard, 'project_members', 'DELETE').filter((event) => !event.filtered).length
+  const removalsBefore = { member: removals('member'), stranger: removals('stranger') }
   await must(
     admin.from('project_members').delete().match({ project_id: project.id, user_id: member.id }),
   )
-  await wait(SETTLE_MS)
+  await owed('project_members', 'DELETE')
+  check(removals('member') > removalsBefore.member, 'a removed member hears of the removal')
+  // Without this the key check below would pass for a stranger who heard nothing.
+  check(removals('stranger') > removalsBefore.stranger, 'a stranger hears of the removal too')
   check(
-    of(ears.member.heard, 'project_members', 'DELETE').some((event) => event.filtered),
-    'a removed member hears of the removal',
+    saved.isAnswered && saved.heard.length === 0,
+    `a saved replica_id tells a member nothing (${saved.isRefused ? 'filter refused' : `heard ${saved.heard.length}`})`,
   )
   const seenBefore = ears.member.heard.length
   await changes('after')

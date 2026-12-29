@@ -33,6 +33,8 @@ export function useProjectsRealtime(reload: () => Promise<unknown>): void {
         },
       },
       { table: 'project_members', event: '*', filter: `user_id=eq.${userId}`, on: again },
+      // A removal. The event says nothing about whose it is (see the migration).
+      { table: 'project_members', event: 'DELETE', on: again },
     ],
     onLive: again,
     onLeft: grouped.cancel,

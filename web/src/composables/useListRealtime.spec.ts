@@ -60,7 +60,7 @@ describe('useTodayRealtime', () => {
     ['board_columns', 'UPDATE', {}, {}],
     ['projects', 'UPDATE', {}, {}],
     ['project_members', 'INSERT', mine, {}],
-    ['project_members', 'DELETE', {}, mine],
+    ['project_members', 'DELETE', {}, {}],
     ['today_items', 'INSERT', mine, {}],
     ['today_items', 'UPDATE', mine, {}],
     ['today_items', 'DELETE', {}, {}],
@@ -100,7 +100,7 @@ describe('useProjectsRealtime', () => {
     ['projects', 'DELETE', {}, { id: PROJECT_ID }],
     ['project_members', 'INSERT', mine, {}],
     ['project_members', 'UPDATE', mine, {}],
-    ['project_members', 'DELETE', {}, mine],
+    ['project_members', 'DELETE', {}, {}],
   ])('reads the list on %s %s', async (table, type, row, old) => {
     await start(useProjectsRealtime)
     rt.only().emit(table, type, row, old)

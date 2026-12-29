@@ -419,6 +419,7 @@ export type Database = {
           added_at: string
           added_by: string | null
           project_id: string
+          replica_id: string
           role: Database['public']['Enums']['member_role']
           user_id: string
         }
@@ -427,6 +428,7 @@ export type Database = {
           added_at?: string
           added_by?: string | null
           project_id: string
+          replica_id?: string
           role: Database['public']['Enums']['member_role']
           user_id: string
         }
@@ -434,6 +436,7 @@ export type Database = {
           added_at?: string
           added_by?: string | null
           project_id?: string
+          replica_id?: string
           role?: Database['public']['Enums']['member_role']
           user_id?: string
         }

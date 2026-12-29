@@ -31,6 +31,8 @@ export function useTodayRealtime(reload: () => Promise<unknown>): void {
       { table: 'board_columns', event: '*', on: again },
       { table: 'projects', event: 'UPDATE', on: again },
       { table: 'project_members', event: '*', filter: mine, on: again },
+      // A removal. The event says nothing about whose it is (see the migration).
+      { table: 'project_members', event: 'DELETE', on: again },
       { table: 'today_items', event: '*', filter: mine, on: again },
       // An unpin elsewhere. The event says nothing about whose it is (see the migration).
       { table: 'today_items', event: 'DELETE', on: again },

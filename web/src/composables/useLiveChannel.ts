@@ -18,7 +18,7 @@ export const REOPEN_DELAY_MS = 10_000
 
 export interface Binding {
   readonly table: string
-  /** DELETE events can't be filtered on anything but the primary key. */
+  /** A DELETE carries at most the primary key, so a filter on anything else never matches one. */
   readonly event: '*' | 'UPDATE' | 'DELETE'
   readonly filter?: string
   /** Null when the event can't be trusted: read again. */
