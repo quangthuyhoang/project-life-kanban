@@ -1,6 +1,6 @@
 -- today_candidates(): each Today rule, day boundaries in the user's timezone, the completed filter,
 -- ordering, privacy, and who may execute it. Runs in a transaction that is rolled back.
--- C shares the business project, so unassigned cards there are nobody's (08 covers the other case).
+-- C shares the business project, which A owns, so unassigned cards there are A's (08 covers roles).
 begin;
 
 select plan(19);
@@ -67,6 +67,7 @@ select pg_temp.add_card('pinned done, in progress', 'biz_doing', p_assigned => t
 select pg_temp.add_card('due late evening', 'biz_todo', p_assigned => true,
   p_due => pg_temp.chicago('2026-12-01 23:30'));
 select pg_temp.add_card('overdue', 'biz_todo', p_assigned => true, p_due => '2026-11-20 12:00+00');
+select pg_temp.add_card('due but unassigned', 'biz_todo', p_due => '2026-11-20 12:00+00');
 select pg_temp.add_card('event today', 'todo', p_source => 'gcal',
   p_start => pg_temp.chicago('2026-12-01 09:00'));
 select pg_temp.add_card('critical in inbox', 'inbox', p_critical => true);
@@ -75,11 +76,11 @@ select pg_temp.add_card('event and critical', 'inbox', p_critical => true, p_sou
 select pg_temp.add_card('in progress zulu', 'biz_doing', p_assigned => true);
 select pg_temp.add_card('in progress alpha', 'biz_doing', p_assigned => true);
 select pg_temp.add_card('in progress urgent', 'biz_doing', p_assigned => true, p_priority => 3::smallint);
+select pg_temp.add_card('in progress unassigned', 'biz_doing');
 
 -- Cards that should NOT appear.
 select pg_temp.add_card('due after midnight', 'biz_todo', p_assigned => true,
   p_due => pg_temp.chicago('2026-12-02 00:30'));
-select pg_temp.add_card('due but unassigned', 'biz_todo', p_due => '2026-11-20 12:00+00');
 select pg_temp.add_card('event last evening', 'todo', p_source => 'gcal',
   p_start => pg_temp.chicago('2026-11-30 20:00'));
 select pg_temp.add_card('event after midnight', 'todo', p_source => 'gcal',
@@ -89,7 +90,6 @@ select pg_temp.add_card('manual card starting today', 'todo',
 select pg_temp.add_card('critical outside inbox column', 'todo', p_critical => true);
 select pg_temp.add_card('critical but completed', 'inbox', p_critical => true,
   p_completed => '2026-11-30 12:00+00');
-select pg_temp.add_card('in progress unassigned', 'biz_doing');
 select pg_temp.add_card('matches nothing', 'todo');
 select pg_temp.add_card('pinned for another day', 'todo');
 select pg_temp.add_card('pinned by someone else', 'todo');
@@ -150,11 +150,13 @@ select results_eq(
     ('pinned done, in progress', array['pinned']),
     ('event and critical', array['critical', 'event']),
     ('critical in inbox', array['critical']),
+    ('due but unassigned', array['due']),
     ('overdue', array['due']),
     ('event today', array['event']),
     ('due late evening', array['due']),
     ('in progress urgent', array['in_progress']),
     ('in progress alpha', array['in_progress']),
+    ('in progress unassigned', array['in_progress']),
     ('in progress zulu', array['in_progress'])
   $$,
   'returns exactly the matching cards, with their reasons, in display order'

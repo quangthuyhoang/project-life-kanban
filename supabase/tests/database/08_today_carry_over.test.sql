@@ -1,4 +1,4 @@
--- today_candidates(): unassigned cards where you are the only member, unfinished pins carrying
+-- today_candidates(): unassigned cards in projects you own, unfinished pins carrying
 -- over, and the returned version. week_progress(): this week's done and open cards per project.
 -- Runs in a transaction that is rolled back.
 begin;
@@ -6,15 +6,19 @@ begin;
 select plan(20);
 
 -- Fixtures -------------------------------------------------------------------------------------
--- Ids are unique to this file. A has a project alone and one shared with B.
+-- Ids are unique to this file. A has a project alone and one that B (editor), C (second owner),
+-- D (approver) and E (viewer) join.
 -- 2027-01-13 is a Wednesday; its week runs from Monday the 11th to Sunday the 17th, Chicago time.
 
 insert into auth.users (id, email) values
   ('00000000-0000-0000-0000-0000000008a1', 'a8@example.com'),
-  ('00000000-0000-0000-0000-0000000008b1', 'b8@example.com');
+  ('00000000-0000-0000-0000-0000000008b1', 'b8@example.com'),
+  ('00000000-0000-0000-0000-0000000008c1', 'c8@example.com'),
+  ('00000000-0000-0000-0000-0000000008d1', 'd8@example.com'),
+  ('00000000-0000-0000-0000-0000000008e1', 'e8@example.com');
 
 update public.profiles set timezone = 'America/Chicago'
-where id in ('00000000-0000-0000-0000-0000000008a1', '00000000-0000-0000-0000-0000000008b1');
+where id::text like '00000000-0000-0000-0000-0000000008%';
 
 insert into public.projects (id, name, kind, color, created_by) values
   ('10000000-0000-0000-0000-0000000008a1', 'Alone', 'business', '#111111',
@@ -28,8 +32,6 @@ insert into public.projects (id, name, kind, color, created_by) values
 insert into public.project_members (project_id, user_id, role)
 select p.id, '00000000-0000-0000-0000-0000000008a1', 'owner'
 from public.projects p where p.id::text like '10000000-0000-0000-0000-0000000008%';
-insert into public.project_members (project_id, user_id, role) values
-  ('10000000-0000-0000-0000-0000000008a2', '00000000-0000-0000-0000-0000000008b1', 'editor');
 select public.create_default_columns(p.id, 'business')
 from public.projects p where p.id::text like '10000000-0000-0000-0000-0000000008%';
 
@@ -69,36 +71,73 @@ create function pg_temp.titles(p_day date) returns text[] language sql as $$
   select coalesce(array_agg(title order by title), '{}') from public.today_candidates(p_day)
 $$;
 
+create function pg_temp.titles_of(p_user text, p_day date) returns text[] language plpgsql as $$
+begin
+  perform pg_temp.sign_in(p_user);
+  return pg_temp.titles(p_day);
+end
+$$;
+
 select pg_temp.add_card('alone due', 'a1', 'todo', p_due => '2027-01-13 12:00');
 select pg_temp.add_card('alone doing', 'a1', 'in_progress');
 select pg_temp.add_card('alone assigned', 'a1', 'todo', p_due => '2027-01-13 12:00',
   p_assignee => 'a1');
 select pg_temp.add_card('shared unassigned due', 'a2', 'todo', p_due => '2027-01-13 12:00');
 select pg_temp.add_card('shared unassigned doing', 'a2', 'in_progress');
-select pg_temp.add_card('shared for b', 'a2', 'todo', p_due => '2027-01-13 12:00',
-  p_assignee => 'b1');
 
 -- Unassigned cards -------------------------------------------------------------------------------
 
 set local role authenticated;
 select pg_temp.sign_in('a1');
+select set_config('test.before_join', pg_temp.titles('2027-01-13')::text, true);
+reset role;
+
+insert into public.project_members (project_id, user_id, role) values
+  ('10000000-0000-0000-0000-0000000008a2', '00000000-0000-0000-0000-0000000008b1', 'editor');
+select pg_temp.add_card('shared for b', 'a2', 'todo', p_due => '2027-01-13 12:00',
+  p_assignee => 'b1');
+
+set local role authenticated;
+select pg_temp.sign_in('a1');
 select is(
-  pg_temp.titles('2027-01-13'),
-  array['alone assigned', 'alone doing', 'alone due'],
-  'unassigned cards count as mine only where I am the only member'
+  array[current_setting('test.before_join'), pg_temp.titles('2027-01-13')::text],
+  array_fill(
+    array['alone assigned', 'alone doing', 'alone due', 'shared unassigned doing',
+          'shared unassigned due']::text,
+    array[2]
+  ),
+  'an owner''s Today is the same before and after a second person joins'
 );
-select pg_temp.sign_in('b1');
-select is(
-  pg_temp.titles('2027-01-13'), array['shared for b'],
-  'another member gets neither my cards nor the shared unassigned ones'
+reset role;
+
+insert into public.project_members (project_id, user_id, role) values
+  ('10000000-0000-0000-0000-0000000008a2', '00000000-0000-0000-0000-0000000008c1', 'owner'),
+  ('10000000-0000-0000-0000-0000000008a2', '00000000-0000-0000-0000-0000000008d1', 'approver'),
+  ('10000000-0000-0000-0000-0000000008a2', '00000000-0000-0000-0000-0000000008e1', 'viewer');
+
+prepare todays as
+  select u, pg_temp.titles_of(u, '2027-01-13')
+  from unnest(array['a1', 'b1', 'c1', 'd1', 'e1']) as u
+  order by u;
+prepare expected_todays as values
+  ('a1', array['alone assigned', 'alone doing', 'alone due', 'shared unassigned doing',
+               'shared unassigned due']),
+  ('b1', array['shared for b']),
+  ('c1', array['shared unassigned doing', 'shared unassigned due']),
+  ('d1', '{}'::text[]),
+  ('e1', '{}'::text[]);
+
+set local role authenticated;
+select results_eq(
+  'todays', 'expected_todays',
+  'unassigned cards count for every owner and no other role; assigned cards only for the assignee'
 );
 reset role;
 
 -- The table owner skips row-level security, so this checks the function's own membership filter.
-select pg_temp.sign_in('b1');
-select is(
-  pg_temp.titles('2027-01-13'), array['shared for b'],
-  'being alone in a project is about membership, not about what row-level security shows'
+select results_eq(
+  'todays', 'expected_todays',
+  'ownership is the caller''s own membership, not what row-level security shows'
 );
 
 -- Carry-over -------------------------------------------------------------------------------------

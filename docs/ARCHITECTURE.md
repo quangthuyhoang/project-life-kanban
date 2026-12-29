@@ -157,7 +157,7 @@ All tables have RLS enabled. `id` columns are UUIDs. Times are `timestamptz` (UT
 5. U's `in_progress` cards
 6. Cards U pinned to an earlier day and didn't finish (the pin has no `done_at`, the card is open, and there is no pin for D or later): they **carry over**, unranked, until done, unpinned or moved to a later day. A `gcal` card that started before D has happened, so it doesn't carry over (another rule may still bring it in)
 
-**U's cards** are those assigned to U, plus unassigned cards in a project where U is the only member. In a shared project an unassigned card is in nobody's Today.
+**U's cards** are those assigned to U, plus unassigned cards in a project U is an `owner` of. In a shared project an unassigned card counts as every owner's and as no other member's, so an owner's list doesn't change when somebody joins.
 
 Left out: cards of archived projects, and cards U pinned to a later day than D (unless U also pinned them to D). That is how "move to tomorrow" works for cards the other rules would bring back.
 
@@ -175,7 +175,7 @@ Left out: cards of archived projects, and cards U pinned to a later day than D (
 
 **Progress:** "3 of 8 done" from the list on screen, and a ring per project from `week_progress()` (security invoker): cards completed since Monday in U's timezone against open cards due by Sunday or in progress, whoever they are assigned to. Under it, one line with the latest `card_events` entry across the user's projects (reorders within a column left out) opens that card.
 
-Other members' cards show up in your Today view only when assigned to you. Your pins and ranks are never visible to others.
+Other members' cards show up in your Today view only when assigned to you (unassigned cards: see **U's cards**). Your pins and ranks are never visible to others.
 
 ---
 
