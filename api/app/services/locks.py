@@ -23,7 +23,8 @@ async def lock_project(
     had to wait.
 
     An archived project is read-only, so for members this raises ConflictError
-    `project_archived` unless `allow_archived` is set (only the project PATCH, to unarchive).
+    `project_archived` unless `allow_archived` is set. Only two writes set it: the project
+    PATCH, to unarchive, and revoking an invite, which only takes access away.
     """
     is_member = exists().where(
         ProjectMember.project_id == Project.id, ProjectMember.user_id == user_id
@@ -42,3 +43,14 @@ async def lock_project(
             "this project is archived; unarchive it to make changes", code="project_archived"
         )
     return await get_role(session, project_id, user_id)
+
+
+async def lock_project_for_joiner(session: AsyncSession, project_id: UUID) -> Project | None:
+    """`lock_project` for someone who may not be a member yet: accepting an invite.
+
+    The same lock, on the same row, so joining queues behind every other write to the project.
+    Only call this for a caller who holds an invite to the project; it checks nothing itself.
+    """
+    return await session.get(
+        Project, project_id, with_for_update={"key_share": True}, populate_existing=True
+    )

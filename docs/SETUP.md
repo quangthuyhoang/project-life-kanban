@@ -102,5 +102,7 @@ Accounts, keys and repo settings (Supabase project, Google OAuth client, GitHub 
 
 **[human]** Live updates need **Allow public access** (public channels) turned on in the Supabase project's Realtime settings: the app uses `postgres_changes` on public channels, and row-level security decides what each user receives. With it off the app still works, but open screens don't update by themselves; they refresh when you return to them.
 
+**[human]** Keep **Confirm email** on (Supabase → Authentication → Providers → Email) in the cloud project. Invites locked to an email trust the address in the sign-in token, and with it off anyone could sign up under somebody else's address and join through their invite. (The local stack has it off, for magic links.)
+
 ## Home server
 Running the API from a home computer with Docker and Tailscale Funnel: see [`docs/HOME_SERVER.md`](HOME_SERVER.md).

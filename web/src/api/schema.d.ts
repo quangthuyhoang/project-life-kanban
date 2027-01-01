@@ -104,6 +104,66 @@ export interface paths {
     patch: operations['update_comment_api_comments__comment_id__patch']
     trace?: never
   }
+  '/api/invites/accept': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Accept Invite
+     * @description Join the invite's project.
+     */
+    post: operations['accept_invite_api_invites_accept_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/invites/preview': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Preview Invite
+     * @description Show what a link offers before joining.
+     */
+    post: operations['preview_invite_api_invites_preview_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/invites/{invite_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    post?: never
+    /**
+     * Revoke Invite
+     * @description Revoke an invite.
+     */
+    delete: operations['revoke_invite_api_invites__invite_id__delete']
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
   '/api/me': {
     parameters: {
       query?: never
@@ -198,6 +258,26 @@ export interface paths {
      * @description Add a column to a project.
      */
     post: operations['create_column_api_projects__project_id__columns_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/projects/{project_id}/invites': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Create Invite
+     * @description Make an invite link. The response is the only time its token is shown.
+     */
+    post: operations['create_invite_api_projects__project_id__invites_post']
     delete?: never
     options?: never
     head?: never
@@ -606,6 +686,106 @@ export interface components {
       detail?: components['schemas']['ValidationError'][]
     }
     /**
+     * InviteAcceptOut
+     * @description The caller's membership after accepting.
+     */
+    InviteAcceptOut: {
+      /** Already Member */
+      already_member: boolean
+      /**
+       * Project Id
+       * Format: uuid
+       */
+      project_id: string
+      role: components['schemas']['MemberRole']
+    }
+    /**
+     * InviteCreate
+     * @description Body of POST /api/projects/{project_id}/invites.
+     */
+    InviteCreate: {
+      /** Expires In Days */
+      expires_in_days?: number
+      /** Locked Email */
+      locked_email?: string | null
+      /** Max Uses */
+      max_uses?: number
+      /**
+       * Role
+       * @enum {string}
+       */
+      role: 'editor' | 'approver' | 'viewer'
+    }
+    /**
+     * InviteCreatedOut
+     * @description A new invite with its raw token, which is never shown again.
+     */
+    InviteCreatedOut: {
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string
+      /**
+       * Created By
+       * Format: uuid
+       */
+      created_by: string
+      /**
+       * Expires At
+       * Format: date-time
+       */
+      expires_at: string
+      /**
+       * Id
+       * Format: uuid
+       */
+      id: string
+      /** Locked Email */
+      locked_email: string | null
+      /** Max Uses */
+      max_uses: number
+      /**
+       * Project Id
+       * Format: uuid
+       */
+      project_id: string
+      /** Revoked At */
+      revoked_at: string | null
+      role: components['schemas']['MemberRole']
+      /** Token */
+      token: string
+      /** Uses */
+      uses: number
+    }
+    /**
+     * InvitePreviewOut
+     * @description What the holder of a link sees before joining.
+     */
+    InvitePreviewOut: {
+      /** Already Member */
+      already_member: boolean
+      /** Inviter Name */
+      inviter_name: string
+      /** Project Color */
+      project_color: string
+      /** Project Icon */
+      project_icon: string | null
+      /** Project Id */
+      project_id: string | null
+      /** Project Name */
+      project_name: string
+      role: components['schemas']['MemberRole']
+    }
+    /**
+     * InviteToken
+     * @description Body of the preview and accept endpoints. The token travels only here, never in a path.
+     */
+    InviteToken: {
+      /** Token */
+      token: string
+    }
+    /**
      * MeOut
      * @description The signed-in user's identity (from the token) and profile (from the database).
      */
@@ -624,6 +804,12 @@ export interface components {
       /** Timezone */
       timezone: string
     }
+    /**
+     * MemberRole
+     * @description public.member_role
+     * @enum {string}
+     */
+    MemberRole: 'owner' | 'editor' | 'approver' | 'viewer'
     /**
      * ProjectCreate
      * @description Body of POST /api/projects.
@@ -1168,6 +1354,224 @@ export interface operations {
       }
     }
   }
+  accept_invite_api_invites_accept_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['InviteToken']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['InviteAcceptOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  preview_invite_api_invites_preview_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['InviteToken']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['InvitePreviewOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  revoke_invite_api_invites__invite_id__delete: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        invite_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
   read_me_api_me_get: {
     parameters: {
       query?: never
@@ -1458,6 +1862,82 @@ export interface operations {
         }
         content: {
           'application/json': components['schemas']['ColumnOut']
+        }
+      }
+      /** @description Missing or invalid access token */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description Role not allowed */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description No such resource, or the caller is not a member */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Conflict */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['ErrorResponse']
+        }
+      }
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['HTTPValidationError']
+        }
+      }
+      /** @description Token signing keys unreachable; retry, do not sign out */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+    }
+  }
+  create_invite_api_projects__project_id__invites_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        project_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['InviteCreate']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['InviteCreatedOut']
         }
       }
       /** @description Missing or invalid access token */
