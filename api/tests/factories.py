@@ -18,9 +18,12 @@ from app.models.board_column import BoardColumn
 from app.models.card import Card, CardEvent
 from app.models.enums import ColumnCategory, EventOrigin, MemberRole, ProjectKind
 from app.models.project import Project, ProjectMember
+from app.models.project_invite import ProjectInvite
 from app.models.today_item import TodayItem
 from app.schemas.cards import CardCreate
+from app.schemas.invites import InviteCreate
 from app.services.cards import create_card
+from app.services.invites import create_invite
 
 # Long enough for an unblocked write to finish, so "still pending" means it is waiting on a lock.
 BLOCKED_AFTER_SECONDS = 0.5
@@ -109,6 +112,14 @@ async def make_card(
         project_id=board.project_id,
         data=data,
     )
+
+
+async def make_invite(
+    session: AsyncSession, board: Board, **fields: object
+) -> tuple[ProjectInvite, str]:
+    """An invite (editor, one use) made by the owner through the real service, and its token."""
+    data = InviteCreate.model_validate({"role": "editor", **fields})
+    return await create_invite(session, user_id=board.owner, project_id=board.project_id, data=data)
 
 
 async def card_events(session: AsyncSession, card_id: uuid.UUID) -> list[CardEvent]:
